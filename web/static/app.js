@@ -92,6 +92,14 @@ function cardPeekShow(card) {
   clone.classList.add('card-peek');
   clone.removeAttribute('data-key');
   clone.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+  // 抽屉只保留详情正文: 去掉角标/图/标题/勾选框/按钮, 也不带原生 title 提示
+  clone.querySelectorAll('[title]').forEach(el => el.removeAttribute('title'));
+  clone.querySelectorAll('.wf-lib-badge, .wf-thumb, .wf-pick, .wf-more, .wf-cur, .wf-name')
+    .forEach(el => el.remove());
+  if (clone.classList.contains('wf-lib-card')) {
+    const meta = clone.querySelector('.wf-meta');
+    if (meta) meta.insertAdjacentHTML('afterbegin', '<div class="wf-line">来源：图库原图</div>');
+  }
   clone.style.left = box.left + 'px';
   clone.style.width = box.width + 'px';
   // 抽屉贴在卡片底边向下滑出; 卡片太靠底时改为贴视口底部, 保证能看到内容
@@ -188,7 +196,19 @@ async function wallRefresh(opts) {
   const deep = !!(opts && opts.deep);
   let d = null;
   try { d = await api('/api/wallpaper/current' + (deep ? '?deep=1' : '')); }
-  catch (e) { return; }                     // 轮询失败静默: 一个读注册表的接口不该把界面弄成报错页
+  catch (e) {
+    // 轮询失败不把整页变成报错页, 但要让用户知道「当前摘要不是最新状态」并可重试
+    if (wallKey !== '__error__') {
+      wallKey = '__error__';
+      box.classList.remove('hidden');
+      const name = $('#wall-name'), badges = $('#wall-badges'), body = $('#wall-body');
+      if (name) name.textContent = '读取当前桌面壁纸状态失败';
+      if (badges) badges.innerHTML = '';
+      if (body) body.innerHTML = `<div class="hint err-text">${esc(e.message || e)}</div>`
+        + '<button class="btn" type="button" onclick="wallRefresh()">重试</button>';
+    }
+    return;
+  }
   if (!d || !d.active) { box.classList.add('hidden'); wallKey = ''; return; }
   wallData = d;
   box.classList.remove('hidden');
@@ -205,7 +225,10 @@ function wallApplyFold(folded) {
   if (!box) return;
   box.classList.toggle('folded', !!folded);
   const b = $('#wall-fold');
-  if (b) b.textContent = folded ? '展开' : '收起';
+  if (b) {
+    b.textContent = folded ? '详情' : '收起';
+    b.title = folded ? '查看当前桌面壁纸详情' : '收起当前桌面壁纸详情';
+  }
 }
 
 function wallFold() {
@@ -216,7 +239,11 @@ function wallFold() {
   wallApplyFold(folded);
 }
 
-try { wallApplyFold(localStorage.getItem(WALL_FOLD_KEY) === '1'); } catch (e) {}
+try {
+  // 默认收成一行摘要; 用户手动展开过才按记忆的偏好来
+  const savedFold = localStorage.getItem(WALL_FOLD_KEY);
+  wallApplyFold(savedFold === null ? true : savedFold === '1');
+} catch (e) {}
 window.wallFold = wallFold;
 
 // ============ 🖼 设为桌面壁纸: 预览 + 裁剪 ============
@@ -685,79 +712,316 @@ function wallWatch() {
 // 数据来自 wallpaper_files 索引: 打开页面读一次, 扫描时轮询进度。
 // 扫描只读; 删副本必须勾选, 且只进 Windows 电脑回收站 (图库与数据库都不碰)。
 let WFD = null;                 // /api/wallpaper/files 的最近结果
-let WF_FILTER = 'all';          // 壁纸夹内的状态筛选: all/owned/orphan/dupe/favorite
+let WF_FILTER = 'all';          // 归属: all/owned/orphan
 let WF_SCOPE = 'wall';          // 范围: wall=壁纸夹 / library=壁纸库(含图库原图)
-const WF_SEL = new Set();        // 勾选的文件名
+let WF_FAV_ONLY = false;        // 仅收藏（壁纸夹文件）
+let WF_DUPE_ONLY = false;       // 仅同图版本（壁纸夹文件）
+let WF_SOURCE = 'all';          // 壁纸库来源: all/wall/library
+const WF_SEL = new Set();        // 当前范围勾选的文件名
+const WF_SCOPE_STATE = {
+  wall: {sel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
+  library: {sel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
+};
 let wfTimer = null;
+// 归属扫描状态: 进度条 / 折叠后的分页行状态 / 失败与读进度失败都用这一份
+const WF_SCAN = {status: 'idle', done: 0, total: 0, stage: '', current: '',
+                 error: '', result: null};
+
+function wallScanButtonsBusy(busy) {
+  ['wf-scan-btn', 'wf-scan-deep-btn'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = !!busy;
+  });
+}
+
+function wallScanResetReveal() {
+  const host = $('#wf-scan-progress');
+  if (!host || !host.querySelectorAll) return;
+  host.querySelectorAll('.op-progress').forEach(el => {
+    if (el._opRevealTimer) {
+      clearTimeout(el._opRevealTimer);
+      el._opRevealTimer = null;
+    }
+    el.classList.remove('op-fade-in', 'op-shown');
+    delete el.dataset.opReveal;
+  });
+}
+
+// 复用共用进度组件: 准备阶段走流动条, 已知总量才显示计数 (不再出现 0% / 0/0)
+function ensureWallScanControls() {
+  const host = $('#wf-scan-progress');
+  if (!host) return null;
+  if (host.dataset.ready !== '1') {
+    host.innerHTML = opProgressHtml('wf-scan-flow', {
+        mode: 'flow', text: '正在准备扫描（正在读取壁纸夹）…' }) +
+      opProgressHtml('wf-scan-count', {
+        mode: 'count', label: '归属扫描', text: '已扫描 0／0 张', hidden: true });
+    host.dataset.ready = '1';
+  }
+  return host;
+}
+
+function wallScanAreaShow() {
+  const area = $('#wf-scan-area');
+  if (area) area.classList.remove('hidden');
+  const host = ensureWallScanControls();
+  if (host) opRevealProgressIn(host);
+  return area;
+}
+
+function wallScanNote(html) {
+  const note = $('#wf-scan-note');
+  if (!note) return;
+  note.hidden = !html;
+  note.innerHTML = html || '';
+}
+
+function wallSyncScanChip() {
+  const chip = document.getElementById('wf-scan-chip');
+  if (!chip) return;
+  let text = '';
+  if (WF_SCAN.status === 'scanning') {
+    text = Number(WF_SCAN.total) > 0
+      ? `扫描中 ${Number(WF_SCAN.done) || 0}/${Number(WF_SCAN.total)}`
+      : '扫描准备中…';
+  } else if (WF_SCAN.status === 'read_error') {
+    text = '扫描进度读取失败';
+  } else if (WF_SCAN.status === 'error') {
+    text = '扫描失败';
+  }
+  chip.hidden = !text;
+  chip.textContent = text;
+  chip.setAttribute('aria-label', text ? `${text}，打开归属扫描进度` : '归属扫描');
+}
+
+window.wallScanShowTask = function () {
+  const main = document.querySelector('main');
+  if (main && main.classList.contains('management-compact')) {
+    const toggle = document.querySelector('#tab-wallpapers .management-toggle');
+    if (toggle) toggle.click();
+  }
+  const area = $('#wf-scan-area');
+  if (area) area.scrollIntoView({ block: 'center' });
+};
+
+function wallFilesPaintProgress(s) {
+  const area = wallScanAreaShow();
+  if (!area) return;
+  const done = Number(s.done) || 0, total = Number(s.total) || 0;
+  const counting = total > 0;
+  const stage = s.stage === 'visual' ? '图像特征识别'
+                : s.stage ? '文件名与内容比对' : '准备扫描';
+  opProgressPaint('wf-scan-flow', {
+    mode: 'flow', hidden: counting, stage,
+    text: '正在准备扫描（正在读取壁纸夹）…',
+  });
+  opProgressPaint('wf-scan-count', {
+    mode: 'count', hidden: !counting, done, total,
+    label: '归属扫描', stage, text: `已扫描 ${done}／${total} 张`,
+  });
+  wallScanNote('');
+}
+
+function wallScanFail(msg, readError) {
+  wallScanAreaShow();
+  opProgressPaint('wf-scan-flow', { mode: 'flow', hidden: true });
+  opProgressPaint('wf-scan-count', { mode: 'count', hidden: true });
+  wallScanNote('<span class="err-text">'
+    + (readError ? '读取扫描进度失败：' : '归属扫描失败：')
+    + esc(msg || '未知原因') + '</span> '
+    + (readError
+      ? '<button class="btn ghost" type="button" onclick="wallFilesPoll()">重新查询</button>'
+      : '<button class="btn ghost" type="button" onclick="wallFilesScan(false)">重新扫描</button>'));
+  wallScanButtonsBusy(!!readError);
+  wallSyncScanChip();
+}
 
 async function wallFilesScan(deep) {
+  wallScanResetReveal();
+  WF_SCAN.status = 'scanning'; WF_SCAN.done = 0; WF_SCAN.total = 0;
+  WF_SCAN.error = ''; WF_SCAN.result = null;
+  wallFilesPaintProgress(WF_SCAN);
+  wallSyncScanChip();
+  wallScanButtonsBusy(true);
   try {
     const r = await api('/api/wallpaper/files/scan', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deep: !!deep }),
     });
-    if (!r || !r.ok) { toast((r && r.error) || '扫描启动失败', 'err'); return; }
+    if (!r || r.ok !== true) {
+      const msg = (r && (r.error || r.msg)) || '扫描启动失败';
+      WF_SCAN.status = 'error'; WF_SCAN.error = msg;
+      wallScanFail(msg, false);
+      return;
+    }
     wallFilesPoll();
   } catch (e) {
-    toast('扫描启动失败: ' + (e.message || e), 'err');
+    const msg = e.message || String(e);
+    WF_SCAN.status = 'error'; WF_SCAN.error = msg;
+    wallScanFail(msg, false);
   }
 }
 window.wallFilesScan = wallFilesScan;
 
-function wallFilesPaintProgress(s) {
-  const bar = $('#wf-scan-bar'), fill = $('#wf-scan-fill'), txt = $('#wf-scan-text');
-  const tip = $('#wf-scan-tip');
-  if (!bar || !fill) return;
-  bar.classList.remove('hidden');
-  const done = Number(s.done) || 0, total = Number(s.total) || 0;
-  const pct = total ? Math.round(done * 100 / total) : 0;
-  fill.style.width = pct + '%';
-  if (txt) txt.textContent = pct + '%';
-  if (tip) {
-    const stage = s.stage === 'visual' ? '图像特征识别' : '文件名与内容比对';
-    tip.textContent = '正在' + stage + '：' + done + ' / ' + total
-      + (s.current ? ' — ' + s.current : '');
+function wallPaintScanSummary(r, persist) {
+  const box = $('#wf-scan-summary'), txt = $('#wf-scan-summary-text');
+  const look = $('#wf-scan-look');
+  if (!box || !txt) return;
+  if (!r) {
+    box.classList.add('hidden'); box.hidden = true; txt.textContent = '';
+    if (look) look.hidden = true;
+    return;
+  }
+  const total = Number(r.total) || 0;
+  if (!total) {
+    // 空目录/没有支持的格式: 明确说明, 不提供会得到零结果的直达按钮
+    txt.textContent = '本次扫描未发现可扫描的图片（壁纸夹为空或没有支持的格式）';
+    if (look) look.hidden = true;
+  } else {
+    txt.textContent = `本次扫描 ${total} 张 · 已归属 ${Number(r.owned) || 0} 张`
+      + ` · 未归属 ${Number(r.orphan) || 0} 张`
+      + (r.dupes ? ` · 发现 ${r.dupes} 组同图版本` : '');
+    if (look) look.hidden = false;
+  }
+  box.hidden = false;
+  box.classList.remove('hidden');
+  if (persist) {
+    try { localStorage.setItem('vixiq.wall.lastScan', JSON.stringify(r)); } catch (e) {}
   }
 }
 
 function wallFilesPaintDone(s) {
   const r = (s && s.result) || null;
   if (!r) return;
-  toast('扫描完成：' + r.total + ' 张，已归属 ' + r.owned
+  wallPaintScanSummary(r, true);
+  const total = Number(r.total) || 0;
+  if (!total) {
+    toast('扫描完成：壁纸夹没有可扫描的图片', 'info');
+    return;
+  }
+  toast('扫描完成：' + total + ' 张，已归属 ' + r.owned
     + '，未归属 ' + r.orphan + (r.dupes ? '，重复 ' + r.dupes + ' 组' : ''), 'ok');
 }
 
 function wallFilesPoll() {
   if (wfTimer) { clearInterval(wfTimer); wfTimer = null; }
-  const bar = $('#wf-scan-bar');
-  if (bar) bar.classList.remove('hidden');
+  wallScanResetReveal();
+  WF_SCAN.status = 'scanning';
+  wallScanButtonsBusy(true);
+  wallFilesPaintProgress(WF_SCAN);
+  wallSyncScanChip();
+  let fails = 0;
   const tick = async () => {
     let s = null;
-    try { s = await api('/api/wallpaper/files/scan/status'); } catch (e) { return; }
-    if (!s) return;
+    try {
+      s = await api('/api/wallpaper/files/scan/status');
+    } catch (e) {
+      fails++;
+      if (fails >= 3) {
+        clearInterval(wfTimer); wfTimer = null;
+        WF_SCAN.status = 'read_error';
+        WF_SCAN.error = e.message || String(e);
+        wallScanFail(WF_SCAN.error, true);
+      }
+      return;
+    }
+    if (!s || typeof s !== 'object') {
+      fails++;
+      if (fails >= 3) {
+        clearInterval(wfTimer); wfTimer = null;
+        WF_SCAN.status = 'read_error';
+        WF_SCAN.error = '返回内容为空';
+        wallScanFail(WF_SCAN.error, true);
+      }
+      return;
+    }
+    fails = 0;
     if (s.status === 'scanning') {
-      const b1 = $('#wf-scan-btn'), b2 = $('#wf-scan-deep-btn');
-      if (b1) b1.disabled = true;
-      if (b2) b2.disabled = true;
-      wallFilesPaintProgress(s);
+      Object.assign(WF_SCAN, {
+        status: 'scanning', done: Number(s.done) || 0, total: Number(s.total) || 0,
+        stage: s.stage || '', current: s.current || '',
+      });
+      wallFilesPaintProgress(WF_SCAN);
+      wallSyncScanChip();
       return;
     }
     clearInterval(wfTimer); wfTimer = null;
-    const b1 = $('#wf-scan-btn'), b2 = $('#wf-scan-deep-btn');
-    if (b1) b1.disabled = false;
-    if (b2) b2.disabled = false;
+    wallScanButtonsBusy(false);
     if (s.status === 'done') {
+      wallScanClearActive();
+      WF_SCAN.status = 'done'; WF_SCAN.error = '';
+      WF_SCAN.result = s.result || null;
       wallFilesPaintDone(s);
-      if (bar) setTimeout(() => bar.classList.add('hidden'), 1200);
+      wallSyncScanChip();
       wallFilesLoad();
     } else if (s.status === 'error') {
-      if (bar) bar.classList.add('hidden');
+      WF_SCAN.status = 'error'; WF_SCAN.error = s.error || '';
+      wallScanFail(WF_SCAN.error, false);
       toast('扫描失败: ' + (s.error || '未知原因'), 'err');
       wallFilesLoad();
-    } else if (bar) bar.classList.add('hidden');
+    } else {
+      wallScanSettleIdle();
+    }
   };
   tick();
   wfTimer = setInterval(tick, 800);
+}
+
+// 收掉进行中的进度/旧错误, 回到干净终态 (done/idle 共用)
+function wallScanClearActive() {
+  if (wfTimer) { clearInterval(wfTimer); wfTimer = null; }
+  opProgressPaint('wf-scan-flow', { mode: 'flow', hidden: true });
+  opProgressPaint('wf-scan-count', { mode: 'count', hidden: true });
+  wallScanNote('');
+  const area = $('#wf-scan-area');
+  if (area) area.classList.add('hidden');
+}
+
+function wallScanSettleIdle() {
+  wallScanClearActive();
+  WF_SCAN.status = 'idle';
+  WF_SCAN.error = '';
+  WF_SCAN.result = null;
+  wallScanButtonsBusy(false);
+  wallSyncScanChip();
+}
+
+// 切页/重新进入壁纸页时找回扫描任务: 进行中继续画进度, 失败给出原因, 终态同步收尾
+async function wallScanResume() {
+  let s = null;
+  try {
+    s = await api('/api/wallpaper/files/scan/status');
+  } catch (e) {
+    if (WF_SCAN.status === 'scanning' || WF_SCAN.status === 'read_error') {
+      WF_SCAN.status = 'read_error';
+      WF_SCAN.error = e.message || String(e);
+      wallScanFail(WF_SCAN.error, true);
+    }
+    return;
+  }
+  if (!s || typeof s !== 'object') return;
+  if (s.status === 'scanning') {
+    Object.assign(WF_SCAN, {
+      status: 'scanning', done: Number(s.done) || 0, total: Number(s.total) || 0,
+      stage: s.stage || '', current: s.current || '',
+    });
+    wallFilesPoll();
+  } else if (s.status === 'done') {
+    // 服务恢复后拿到完成结果: 清掉旧错误/进度入口, 恢复按钮, 保留正确摘要
+    wallScanClearActive();
+    WF_SCAN.status = 'done';
+    WF_SCAN.error = '';
+    WF_SCAN.result = s.result || null;
+    wallScanButtonsBusy(false);
+    if (s.result) wallPaintScanSummary(s.result, true);
+    wallSyncScanChip();
+  } else if (s.status === 'error') {
+    WF_SCAN.status = 'error'; WF_SCAN.error = s.error || '';
+    wallScanFail(WF_SCAN.error, false);
+  } else {
+    // idle: 没有任务时也不保留上一次的读进度错误
+    wallScanSettleIdle();
+  }
 }
 
 
@@ -854,8 +1118,15 @@ function wallActions(a, f, m) {
       + ' title="用 ORB 图像特征在库里找最像的一张（首次要加载整库特征，可能较慢）">🔍 图像溯源</button>');
   }
   groups.push(['工具', tools.join('')]);
-  if (!f.in_library) {
-    groups.push(['危险', '<button class="btn danger" onclick="wallAct(\'recycle\')">🗑️ 移出壁纸</button>']);
+  if (f.in_library) {
+    groups.push(['移除', '<span class="muted">这张就是图库里的原图，只能查看；删除请走图库。</span>']);
+  } else if (f.in_wall_dir === 0) {
+    const reason = f.wall_dir_state === 'unset' ? '还没设置壁纸夹，只能查看。'
+      : f.wall_dir_state === 'invalid' ? '配置的壁纸夹不可用，只能查看。'
+      : '当前壁纸在壁纸夹外，只能查看。';
+    groups.push(['移除', '<span class="muted">' + reason + '</span>']);
+  } else {
+    groups.push(['移除', '<button class="btn danger" onclick="wallAct(\'recycle\')">送入 Windows 回收站…</button>']);
   }
   return '<div class="wall-actions">' + groups.map(([label, html]) =>
     '<div class="wall-act-row"><span class="wall-act-label">' + esc(label) + '</span>'
@@ -876,8 +1147,32 @@ function renderWallCard(d) {
   const usageHtml = u
     ? '<span class="wf-tag">' + esc(WALL_USAGE_SRC[u.source] || u.source || '未知') + '</span>'
       + ' <span class="muted">设置于 ' + esc(String(u.used_at || '').replace('T', ' ').slice(0, 19)) + '</span>'
-    : '<span class="muted">来源：系统幻灯片切换</span>';
-  $('#wall-name').textContent = f.name;
+    : '<span class="muted">来源未记录</span>';
+  $('#wall-name').textContent = a && a.title ? a.title : f.name;
+  $('#wall-name').title = f.name;
+  // 上一张/下一张实际候选目录以后端 switch 为准: 配置壁纸夹优先, 未配置回退当前文件目录。
+  const sw = d.switch || {};
+  const switchDir = String(sw.dir || '');
+  const switchName = switchDir.split(/[\\/]/).filter(Boolean).pop() || '';
+  const switchSource = sw.source || (switchDir ? 'current' : 'none');
+  const rangeLabel = switchSource === 'configured' ? `壁纸夹「${switchName}」`
+    : switchSource === 'current' ? `当前壁纸所在文件夹「${switchName}」`
+    : '可切换的壁纸夹';
+  // 可切换性以后端与实际步进同源的 can_step 为准: 空夹/只剩当前一张时禁用并说明原因
+  const switchCan = sw.can_step === undefined ? switchSource !== 'none' : !!sw.can_step;
+  const noSwitchText = sw.reason === 'empty' ? '壁纸夹里没有可换的图片'
+    : sw.reason === 'only_current' ? '壁纸夹里只剩当前这一张'
+    : sw.reason === 'single_other' ? '壁纸夹里只有另一张图片，当前壁纸不在其中'
+    : '没有可切换的壁纸夹';
+  const prevBtn = $('#wall-prev'), nextBtn = $('#wall-next');
+  if (prevBtn) {
+    prevBtn.title = switchCan ? `在${rangeLabel}中切换到上一张` : noSwitchText;
+    prevBtn.disabled = !switchCan;
+  }
+  if (nextBtn) {
+    nextBtn.title = switchCan ? `在${rangeLabel}中切换到下一张` : noSwitchText;
+    nextBtn.disabled = !switchCan;
+  }
   $('#wall-badges').innerHTML = st.badge;
   $('#wall-pos').textContent = pos;
   $('#wall-body').innerHTML =
@@ -926,19 +1221,48 @@ async function wallAct(what) {
     if (e) { toast(e, 'err'); return; }
     const verb = what === 'prev' ? '已切到上一张：'
       : what === 'shuffle' ? '已随机换到：' : '已切到下一张：';
-    toast(verb + (r.name || ''), 'ok');
+    // 与后端返回的实际候选目录同源, 避免提示按当前文件目录而实际在配置壁纸夹里挑图
+    const switchName = String(r.switch_dir || '').split(/[\\/]/).filter(Boolean).pop() || '';
+    const where = r.switch_dir_source === 'configured' ? `（壁纸夹「${switchName}」）`
+      : r.switch_dir_source === 'current' ? `（当前文件夹「${switchName}」）` : '';
+    toast(verb + (r.name || '') + where, 'ok');
     wallKey = ''; wallRefresh();
     return;
   }
   if (what === 'recycle') {
-    if (!confirm('把当前这张壁纸送进 Windows 电脑回收站？\n\n'
+    const f = wallData && wallData.file;
+    if (!f) return;
+    // 先让服务端按当前显示对象签发确认身份: 卡片若已换对象/内容, 这里直接 409,
+    // 不会拿旧卡片去确认另一个文件 (目录、路径、文件 ID、内容 MD5 一起绑定)。
+    const prep = await api('/api/wallpaper/recycle/prepare', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: f.path, file_id: f.file_id,
+                             mtime_ns: f.mtime_ns, size: f.size }) });
+    const prepErr = apiErr(prep);
+    if (prepErr) {
+      toast(prepErr, 'err');
+      wallKey = ''; wallRefresh();
+      return;
+    }
+    const id = (prep && prep.identity) || null;
+    if (!id) { toast('服务端未返回确认身份，请重试', 'err'); return; }
+    const where = id.wall_dir ? `壁纸夹「${id.wall_dir}」` : '壁纸夹';
+    if (!confirm('送入 Windows 电脑回收站？\n\n'
+      + `· 文件：${id.name}\n`
+      + `· 会先把桌面切到${where}里的另一张，切换成功后再回收这个文件\n`
       + '· 只删壁纸夹里的这一个文件，图库和数据库都不动\n'
-      + '· 回收站里随时可以还原\n'
-      + '· 桌面会先继续显示已缓存的那张，下一次轮播就会换掉')) return;
-    const r = await api('/api/wallpaper/recycle', { method: 'POST' });
+      + '· 回收站里随时可以还原')) return;
+    const r = await api('/api/wallpaper/recycle', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(id) });
     const e = apiErr(r);
-    if (e) { toast(e, 'err'); return; }
-    toast('已把这张壁纸送进电脑回收站（可还原）', 'ok');
+    if (e) {
+      toast(e, 'err');
+      wallKey = ''; wallRefresh();
+      return;
+    }
+    const nextName = r.next ? String(r.next).split(/[\\/]/).pop() : '';
+    toast('已将「' + id.name + '」送入 Windows 回收站'
+      + (nextName ? '；桌面已切换到「' + nextName + '」' : ''), 'ok');
     wallKey = ''; wallRefresh();
   }
 }
@@ -1397,25 +1721,35 @@ function wallDupesResultHead(d) {
 function wallDupesListHtml(res) {
   const items = (res && res.items) || [];
   if (!items.length) return '';
+  const selectable = items.filter(it => !it.current);
   const rows = items.map(it => {
     const who = it.artwork_id ? ('#' + esc(it.artwork_id) + ' · ' + esc(it.author_name || '')) : '';
     const cur = it.current ? ' <span class="wall-badge ok">正显示</span>' : '';
+    const orig = it.rel || '未记录';
     return '<tr>'
-      + '<td><input type="checkbox" ' + (wallDupesSel.has(it.name) ? 'checked' : '')
+      + '<td><input type="checkbox" ' + (it.current ? 'disabled title="当前桌面壁纸不可选"' : '')
+      + (wallDupesSel.has(it.name) && !it.current ? ' checked' : '')
       + ' onchange="wallDupesPick(this.checked, \'' + esc(it.name).replace(/'/g, "\\'") + '\')"></td>'
       + '<td class="dupe-name" title="' + esc(it.name) + '">' + esc(it.name) + cur + '</td>'
       + '<td>' + esc(fmtSize(it.size)) + '</td>'
-      + '<td>' + who + '<div class="muted dupe-title">' + esc(it.title || '') + '</div></td>'
+      + '<td class="dupe-orig" title="' + esc(orig) + '">' + esc(orig)
+      +   (who ? '<div class="muted dupe-title">' + who + ' · ' + esc(it.title || '') + '</div>' : '')
+      + '</td>'
       + '</tr>';
   }).join('');
-  const selBytes = items.filter(it => wallDupesSel.has(it.name))
+  const selBytes = items.filter(it => !it.current && wallDupesSel.has(it.name))
     .reduce((s, it) => s + (it.size || 0), 0);
   return '<div style="max-height:52vh;overflow:auto"><table class="dupe-table">'
-    + '<thead><tr><th style="width:34px"><input type="checkbox" onchange="wallDupesPickAll(this.checked)"></th>'
-    + '<th>壁纸文件</th><th>大小</th><th>库内对应的那一页</th></tr></thead>'
+    + '<thead><tr><th style="width:34px"><input type="checkbox"'
+    +   (selectable.length ? '' : ' disabled') + ' title="'
+    +   (selectable.length ? '全选可清理项（当前桌面壁纸除外）' : '没有可清理项') + '"'
+    +   ' onchange="wallDupesPickAll(this.checked)"></th>'
+    + '<th>壁纸文件（将移出）</th><th>大小</th><th>保留的图库原图</th></tr></thead>'
     + '<tbody>' + rows + '</tbody></table></div>'
     + '<div class="modal-actions">'
-    +   '<span class="muted">已勾选 ' + wallDupesSel.size + ' 项 · ' + fmtSize(selBytes) + '</span>'
+    +   '<span class="muted">已勾选 '
+    +     items.filter(it => !it.current && wallDupesSel.has(it.name)).length
+    +     ' 项 · ' + fmtSize(selBytes) + '</span>'
     +   '<span class="lib-spacer"></span>'
     +   '<button class="btn ghost" onclick="wallDupesClose()">关闭</button>'
     +   '<button class="btn danger" onclick="wallDupesDelete()">🗑️ 移出勾选的（进回收站）</button>'
@@ -1538,47 +1872,86 @@ async function wallDupesScan(btn) {
 }
 
 // 勾选态只改这一行文字, 不整体重画 (重画会把滚动位置和鼠标焦点一起弄丢)
-function wallDupesCount() {
+function wallDupesSelected() {
   const items = ((wallDupesLast || {}).result || {}).items || [];
-  const bytes = items.filter(it => wallDupesSel.has(it.name))
-    .reduce((s, it) => s + (it.size || 0), 0);
+  return items.filter(it => !it.current && wallDupesSel.has(it.name));
+}
+
+function wallDupesCount() {
+  const sel = wallDupesSelected();
+  const bytes = sel.reduce((s, it) => s + (it.size || 0), 0);
   $$('#lib-modal-body .modal-actions .muted')
-    .forEach(x => x.textContent = '已勾选 ' + wallDupesSel.size + ' 项 · ' + fmtSize(bytes));
+    .forEach(x => x.textContent = '已勾选 ' + sel.length + ' 项 · ' + fmtSize(bytes));
 }
 
 function wallDupesPick(checked, name) {
+  const it = (((wallDupesLast || {}).result || {}).items || [])
+    .find(x => x.name === name);
+  if (it && it.current) {
+    wallDupesSel.delete(name);
+    wallDupesCount();
+    return;
+  }
   if (checked) wallDupesSel.add(name); else wallDupesSel.delete(name);
   wallDupesCount();
 }
 
 function wallDupesPickAll(checked) {
   const res = (wallDupesLast || {}).result || null;
-  wallDupesSel = new Set(checked ? ((res || {}).items || []).map(it => it.name) : []);
-  $$('#lib-modal-body tbody input[type=checkbox]').forEach(b => b.checked = checked);
+  const items = ((res || {}).items || []).filter(it => !it.current);
+  wallDupesSel = new Set(checked ? items.map(it => it.name) : []);
+  $$('#lib-modal-body tbody input[type=checkbox]').forEach(b => {
+    if (!b.disabled) b.checked = !!checked;
+  });
   wallDupesCount();
 }
 
 async function wallDupesDelete() {
-  if (!wallDupesSel.size) { toast('先勾选要移出的副本', 'err'); return; }
-  if (!confirm('把勾选的 ' + wallDupesSel.size + ' 个壁纸副本送进 Windows 电脑回收站？\n\n'
-    + '· 这些文件和图库里那份字节完全一致，删掉壁纸夹里这份不丢图\n'
-    + '· 只动壁纸夹，图库和数据库都不碰\n'
+  const sel = wallDupesSelected();
+  if (!sel.length) { toast('先勾选要移出的副本', 'err'); return; }
+  const scanId = String((wallDupesLast || {}).scan_id
+    || ((wallDupesLast || {}).result || {}).scan_id || '');
+  if (!scanId) {
+    toast('扫描结果已更新，请重新核对候选', 'err');
+    wallDupesSel = new Set();
+    void loadWallDupes(true);
+    return;
+  }
+  const lines = sel.slice(0, 20).map((it, i) =>
+    `${i + 1}. ${it.name}（${fmtSize(it.size)}）\n   保留原图：${it.rel || '未记录'}`);
+  const more = sel.length > 20 ? `\n… 另外 ${sel.length - 20} 张` : '';
+  if (!confirm('送入 Windows 电脑回收站？\n\n'
+    + lines.join('\n') + more + '\n\n'
+    + '· 只回收上面这些与图库原图字节一致的副本，图库原图和数据库都不动\n'
     + '· 回收站里随时可以还原')) return;
   await runWithProgress({
     key: 'wall-dupes-delete', host: '#op-progress-host',
-    label: '移出壁纸副本', unit: '个', scanText: '正在送进回收站…',
+    label: '移出壁纸副本', unit: '张', scanText: '正在送进回收站…',
     request: {
       run: () => api('/api/wallpaper/dupes/recycle', { method: 'POST',
-        body: JSON.stringify({ names: Array.from(wallDupesSel) }) }),
+        body: JSON.stringify({
+          scan_id: scanId,
+          names: sel.map(it => it.name),
+          items: sel.map(it => ({ name: it.name, size: it.size, md5: it.md5 })),
+        }) }),
       timeout: 180000,
       validate: r => apiErr(r),
     },
     onDone: (r) => {
-      toast('已移出 ' + r.recycled + ' 个副本，释放 ' + fmtSize(r.freed || 0), 'ok');
+      const mb = ((Number(r.freed) || 0) / 1048576).toFixed(1);
+      const summary = `已送入 Windows 回收站 ${r.recycled ?? 0} 张 · ${mb} MB`;
+      const problems = [...(r.refused || []), ...(r.failed || [])];
+      toast(problems.length ? summary + '；' + problems.join('；') : summary,
+        problems.length ? 'info' : 'ok');
+      const keep = new Set([...(r.refused_names || []), ...(r.failed_names || [])]);
+      wallDupesSel = new Set([...wallDupesSel].filter(n => keep.has(n)));
+      void loadWallDupes(true);
+    },
+    onError: (e) => {
+      toast(e.message, 'err');
       wallDupesSel = new Set();
       void loadWallDupes(true);
     },
-    onError: (e) => toast(e.message, 'err'),
   });
 }
 
@@ -2700,7 +3073,7 @@ function apiErr(r) {
   // 带 body 的写接口在非 2xx 时 api() 不抛异常(只解析 JSON), 必须显式判断,
   // 否则会把「数据库被占用/校验失败」当成保存成功提示给用户 (2026-09-16 实测)。
   if (!r || r.status === 'error' || r.locked) {
-    return (r && (r.error || r.message)) || '操作失败（服务端未返回原因）';
+    return (r && (r.error || r.message || r.msg)) || '操作失败（服务端未返回原因）';
   }
   return '';
 }
@@ -10876,6 +11249,18 @@ function closeLibModal() {
   if ($('#lib-modal').dataset.wallBusy === '1') return;
   if (window.cancelJpgConvert) window.cancelJpgConvert();   // 关窗即让旧预览请求/定时器失效
   $('#lib-modal').style.display = 'none';
+  // 壁纸详情按元素引用恢复原入口(卡片按钮没有 id), 菜单类弹窗仍走 id
+  const retEl = window.__wallFocusAfterModalEl;
+  window.__wallFocusAfterModalEl = null;
+  if (retEl && retEl.isConnected && retEl.getClientRects().length) retEl.focus();
+  const ret = window.__wallFocusAfterModal;
+  if (ret) {
+    window.__wallFocusAfterModal = null;
+    const el = document.getElementById(ret);
+    const fallback = document.getElementById('wf-select-all');
+    if (el && el.getClientRects().length) el.focus();
+    else if (fallback && fallback.getClientRects().length) fallback.focus();
+  }
 }
 
 // ============ 💾 备份与恢复 (2026-09-16 合并原「一键备份」+「备份管理」) ============

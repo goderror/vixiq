@@ -8,8 +8,8 @@
      换图标后必须换 URL 才会重新拉取, 否则标签页一直显示旧图标 -->
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260919a">
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=20260919a">
-<link rel="stylesheet" href="/static/style.css?v=20261129b">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261129b">
+<link rel="stylesheet" href="/static/style.css?v=20261129s">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261129s">
 </head>
 <body>
 
@@ -505,10 +505,6 @@
         <h2>🖼️ 壁纸管理</h2>
       </div>
       <div class="management-primary wf-row wf-row-main">
-        <div class="search-box wf-search-box">
-          <input id="wf-search" type="search" placeholder="按文件名、作品或作者搜索…" aria-label="搜索壁纸">
-          <button type="button" class="input-clear wf-search-clear" hidden aria-label="清空搜索" title="清空">✕</button>
-        </div>
         <span id="wf-scope" class="view-toggle wf-scope" role="group" aria-label="壁纸范围">
           <button type="button" class="btn view-btn active" data-wf-scope="wall" aria-pressed="true">壁纸夹</button>
           <button type="button" class="btn view-btn" data-wf-scope="library" aria-pressed="false">壁纸库</button>
@@ -517,123 +513,179 @@
           <option value="wall">壁纸夹</option>
           <option value="library">壁纸库</option>
         </select>
+        <div class="search-box wf-search-box">
+          <input id="wf-search" type="search" placeholder="搜索壁纸…" title="可搜索文件名、作品、作品 ID、作者" aria-label="搜索壁纸（文件名、作品、作品 ID、作者）">
+          <button id="wf-search-clear" type="button" class="input-clear wf-search-clear" hidden aria-label="清空搜索" title="清空">✕</button>
+        </div>
         <div class="lib-menu-wrap wf-sort-wrap">
           <button id="wf-sort-btn" type="button" class="btn ghost wf-sort-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="wf-sort-menu"
-                  aria-label="排序，文件名，升序">排序：<span class="wf-sort-field">文件名</span><span
+                  aria-label="排序，文件名，升序"><span class="wf-sort-prefix">排序 </span><span class="wf-sort-field">文件名</span><span
             class="wf-sort-word"> 升序</span><span class="wf-sort-arrow" aria-hidden="true">↑</span><span
             class="wf-caret" aria-hidden="true">▾</span></button>
           <div id="wf-sort-menu" class="lib-menu wf-sort-menu" role="menu" aria-label="排序" hidden>
-            <div class="wf-menu-label">排序字段</div>
+            <div class="wf-menu-label">排序依据</div>
             <button type="button" role="menuitemradio" data-wf-sort="name" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span>文件名</button>
-            <button type="button" role="menuitemradio" data-wf-sort="new" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>最近修改</button>
+            <button type="button" role="menuitemradio" data-wf-sort="new" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>修改时间</button>
             <button type="button" role="menuitemradio" data-wf-sort="size" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>文件大小</button>
             <div class="wf-menu-sep" role="separator"></div>
-            <button type="button" role="menuitemradio" data-wf-order="asc" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span>升序</button>
-            <button type="button" role="menuitemradio" data-wf-order="desc" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>降序</button>
+            <div class="wf-menu-label">顺序</div>
+            <button type="button" role="menuitemradio" data-wf-order="asc" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span><span id="wf-order-asc">升序</span></button>
+            <button type="button" role="menuitemradio" data-wf-order="desc" aria-checked="false"><span class="wf-check" aria-hidden="true"></span><span id="wf-order-desc">降序</span></button>
           </div>
         </div>
-        <button id="wf-select-all" type="button" class="btn ghost wf-select-all" onclick="wallSelectVisible()">全选本页</button>
-        <button type="button" class="btn ghost management-toggle wf-collapse-btn" aria-expanded="true" aria-controls="wf-extra-tools">收起菜单</button>
-        <div class="lib-menu-wrap wf-more-wrap">
-          <button id="wf-more-btn" type="button" class="btn ghost wf-more-btn"
-                  aria-haspopup="menu" aria-expanded="false" aria-controls="wf-more-menu" hidden>更多 ▾</button>
-          <div id="wf-more-menu" class="lib-menu wf-more-menu" role="menu" aria-label="更多操作" hidden>
-            <button type="button" role="menuitem" onclick="wallFilesScan(false)">🔍 扫描归属</button>
-            <button type="button" role="menuitem" onclick="wallFilesScan(true)">✨ 深度扫描</button>
-            <button type="button" role="menuitem" onclick="wallDupesOpen()">🧹 清理副本</button>
-            <button type="button" role="menuitem" onclick="wallGroupsManage()">管理分组</button>
-            <div class="wf-menu-sep" role="separator"></div>
-            <button type="button" role="menuitem" onclick="wallSelectVisible()">全选本页</button>
-            <button id="wf-more-batch" type="button" role="menuitem" onclick="wallOpenBatchMenu()" hidden>操作（未选择）</button>
-            <button id="wf-more-toggle" type="button" role="menuitem" onclick="wallMoreToggle()">收起菜单</button>
+        <button id="wf-select-all" type="button" class="btn ghost wf-select-all"
+                aria-pressed="false" title="全选当前结果">
+          <span class="wf-select-box" aria-hidden="true"></span><span class="wf-select-text">全选</span></button>
+        <button type="button" class="btn ghost management-toggle wf-collapse-btn" aria-expanded="true"
+                aria-controls="wf-extra-tools" hidden>收起菜单</button>
+        <div class="lib-menu-wrap wf-tools-wrap">
+          <button id="wf-tools-btn" type="button" class="btn ghost wf-tools-btn"
+                  aria-haspopup="menu" aria-expanded="false" aria-controls="wf-tools-menu">工具 <span class="wf-caret" aria-hidden="true">▾</span></button>
+          <div id="wf-tools-menu" class="lib-menu wf-tools-menu" role="menu" aria-label="工具" hidden>
+            <div class="wf-menu-label">文件维护</div>
+            <button id="wf-scan-btn" type="button" role="menuitem" onclick="wallFilesScan(false)">
+              <span>扫描归属</span><small>按文件名和相同文件内容识别壁纸夹图片</small></button>
+            <button id="wf-scan-deep-btn" type="button" role="menuitem" onclick="wallFilesScan(true)">
+              <span>深度扫描</span><small>进一步识别另存、裁剪等变体，首次可能较慢</small></button>
+            <button type="button" role="menuitem" onclick="wallGroupsManage()">
+              <span>管理分组</span><small>新建、改名或删除自定义分组</small></button>
+            <button type="button" role="menuitem" onclick="wallDupesOpen()">
+              <span>清理与图库相同的副本</span><small>核对字节一致后送入 Windows 回收站</small></button>
+            <button type="button" role="menuitem" onclick="wallFolderInfo()">
+              <span>壁纸夹信息</span><small>目录、张数、大小与最近扫描</small></button>
+            <div class="wf-menu-label">页面显示</div>
+            <button id="wf-more-toggle" type="button" role="menuitem" onclick="wallMoreToggle()">收起/展开工具栏</button>
           </div>
         </div>
       </div>
       <div class="management-extra">
         <div class="management-extra-inner">
-      <div id="wf-scan-bar" class="progress-wrap hidden">
-        <div id="wf-scan-fill" class="progress-bar"></div>
-        <span id="wf-scan-text">0%</span>
+      <div id="wf-scan-area" class="wf-scan-area hidden">
+        <div id="wf-scan-progress"></div>
+        <div id="wf-scan-note" class="hint" role="status" hidden></div>
+      </div>
+      <div id="wf-scan-summary" class="wf-scan-summary" hidden>
+        <span id="wf-scan-summary-text"></span>
+        <span id="wf-scan-look" class="wf-scan-look"><button type="button" class="btn ghost" onclick="wallScanShortcut('orphan')">看未归属</button>
+        <button type="button" class="btn ghost" onclick="wallScanShortcut('dupe')">看同图版本</button></span>
       </div>
       <div id="wf-extra-tools" class="wf-row wf-row-filters">
         <div class="lib-menu-wrap wf-filter-wrap">
           <button id="wf-filter-btn" type="button" class="btn ghost wf-filter-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="wf-filters"
-                  aria-label="筛选">筛选<span class="wf-filter-detail"><span
-            class="wf-filter-colon">：</span><span id="wf-filter-label">全部</span></span><span
-            id="wf-filter-count" hidden></span><span class="wf-caret" aria-hidden="true">▾</span></button>
+                  aria-label="筛选">筛选<span id="wf-filter-count" hidden></span><span class="wf-caret" aria-hidden="true">▾</span></button>
           <div id="wf-filters" class="lib-menu wf-filter-menu" role="menu" aria-label="筛选" hidden>
-            <button type="button" role="menuitemradio" data-f="all" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span>全部</button>
-            <button type="button" role="menuitemradio" data-f="owned" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>已归属</button>
-            <button type="button" role="menuitemradio" data-f="orphan" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>未归属</button>
-            <button type="button" role="menuitemradio" data-f="dupe" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>重复图片</button>
-            <button type="button" role="menuitemradio" data-f="favorite" aria-checked="false"><span class="wf-check" aria-hidden="true"></span>收藏</button>
+            <div class="wf-menu-label">筛选字段</div>
           </div>
         </div>
-        <select id="wf-work-filter" aria-label="按作品筛选"><option value="">作品：全部</option></select>
-        <select id="wf-group-filter" aria-label="按分组筛选（仅壁纸夹）"><option value="">分组：全部（仅壁纸夹）</option></select>
+        <label class="wf-field wf-field-own" for="wf-ownership"><span class="wf-field-label">归属</span>
+          <select id="wf-ownership" aria-label="归属筛选">
+            <option value="all">全部</option>
+            <option value="owned">已归属</option>
+            <option value="orphan">未归属</option>
+          </select></label>
+        <label class="wf-field wf-field-work" id="wf-work-field" for="wf-work-filter"><span class="wf-field-label">作品</span>
+          <select id="wf-work-filter" aria-label="按作品筛选"><option value="">全部</option></select></label>
+        <label class="wf-field wf-field-group" id="wf-group-field" for="wf-group-filter"><span class="wf-field-label">分组</span>
+          <select id="wf-group-filter" aria-label="按分组筛选（仅壁纸夹）" title="分组筛选仅作用于壁纸夹"><option value="">全部</option></select></label>
+        <label class="wf-field wf-field-source" id="wf-source-field" for="wf-source-filter" hidden><span class="wf-field-label">来源</span>
+          <select id="wf-source-filter" aria-label="按来源筛选">
+            <option value="all">全部来源</option>
+            <option value="wall">壁纸夹文件</option>
+            <option value="library">图库原图</option>
+          </select></label>
+        <button id="wf-favorite-only" type="button" class="btn ghost wf-toggle-btn"
+                aria-pressed="false" title="只看已收藏的壁纸文件"><span class="wf-toggle-box" aria-hidden="true"></span>仅收藏</button>
+        <button id="wf-dupe-only" type="button" class="btn ghost wf-toggle-btn"
+                aria-pressed="false" title="只看与其它文件画面相同的版本"><span class="wf-toggle-box" aria-hidden="true"></span>仅同图版本</button>
         <button id="wf-clear-filters" type="button" class="btn ghost" onclick="wallClearFilters()" hidden>清除筛选</button>
-        <span class="wf-tool-menus wf-tool-menus-desktop">
-          <span class="lib-menu-wrap">
-            <button id="wf-scan-menu-btn" type="button" class="btn ghost"
-                    aria-haspopup="menu" aria-expanded="false" aria-controls="wf-scan-menu">扫描 ▾</button>
-            <span id="wf-scan-menu" class="lib-menu" role="menu" aria-label="扫描" hidden>
-              <button id="wf-scan-btn" type="button" role="menuitem" onclick="wallFilesScan(false)">🔍 扫描归属</button>
-              <button id="wf-scan-deep-btn" type="button" role="menuitem" onclick="wallFilesScan(true)"
-                      title="用图像特征识别手动裁剪/另存出来的壁纸（首次较慢，之后只扫新增和改动的文件）">✨ 深度扫描</button>
-            </span>
-          </span>
-          <span class="lib-menu-wrap">
-            <button id="wf-organize-menu-btn" type="button" class="btn ghost"
-                    aria-haspopup="menu" aria-expanded="false" aria-controls="wf-organize-menu">整理 ▾</button>
-            <span id="wf-organize-menu" class="lib-menu" role="menu" aria-label="整理" hidden>
-              <button type="button" role="menuitem" onclick="wallDupesOpen()"
-                      title="与图库字节一致的壁纸副本，勾选后移进电脑回收站">🧹 清理副本</button>
-              <button type="button" role="menuitem" onclick="wallGroupsManage()">管理分组</button>
-            </span>
-          </span>
-        </span>
+        <span class="wf-filter-spacer" aria-hidden="true"></span>
+        <div id="wf-selection-wrap" class="lib-menu-wrap wf-selection-wrap" hidden>
+          <button id="wf-selection-btn" type="button" class="btn wf-selection-btn"
+                  data-wf-menu="wf-batch-menu" aria-haspopup="menu" aria-expanded="false"
+                  aria-controls="wf-batch-menu"><span id="wf-sel-label">已选 0 张</span><span class="wf-caret" aria-hidden="true">▾</span></button>
+          <div id="wf-batch-menu" class="lib-menu wf-batch-menu" role="menu" aria-label="所选壁纸操作" hidden>
+            <div class="wf-batch-view" data-wf-view="main">
+              <div class="wf-batch-head">
+                <strong id="wf-sel-summary-label">已选 0 张</strong>
+                <button type="button" class="wf-link-btn" onclick="wallClearSelection()">清空选择</button>
+              </div>
+              <button id="wf-batch-detail" type="button" role="menuitem">
+                <span id="wf-batch-detail-label">查看所选…</span><span class="wf-chev" aria-hidden="true">›</span></button>
+              <button id="wf-batch-desktop-single" type="button" role="menuitem" onclick="wallAction('desktop')">设为桌面壁纸…</button>
+              <button id="wf-batch-fav-single" type="button" role="menuitem" onclick="wallBatchFavoriteSingle()">收藏</button>
+              <button id="wf-batch-fav-all" type="button" role="menuitem" onclick="wallBatchFavorite('favorite')" hidden>收藏所选</button>
+              <button id="wf-batch-unfav-all" type="button" role="menuitem" onclick="wallBatchFavorite('unfavorite')" hidden>取消所选收藏</button>
+              <button id="wf-batch-fav-mixed" type="button" role="menuitem" data-wf-batch-view="favorite" hidden>
+                收藏设置…<span class="wf-chev" aria-hidden="true">›</span></button>
+              <button id="wf-batch-group" type="button" role="menuitem" onclick="wallBatchAction('group')">移到分组…</button>
+              <button id="wf-batch-more" type="button" role="menuitem" data-wf-batch-view="more">
+                更多操作<span class="wf-chev" aria-hidden="true">›</span></button>
+            </div>
+            <div class="wf-batch-view" data-wf-view="detail" hidden>
+              <div class="wf-batch-head">
+                <button type="button" class="wf-batch-back" data-wf-back>‹ 返回</button>
+                <strong>查看所选</strong>
+              </div>
+              <div id="wf-sel-detail" class="wf-sel-detail"></div>
+              <div id="wf-batch-keep-page-wrap">
+                <div class="wf-menu-sep" role="separator"></div>
+                <button id="wf-batch-keep-page" type="button" role="menuitem" onclick="wallKeepPageSelection()">仅保留本页所选</button>
+                <button id="wf-batch-select-page" type="button" role="menuitem" onclick="wallSelectVisible()">选中本页可管理项</button>
+              </div>
+            </div>
+            <div class="wf-batch-view" data-wf-view="favorite" hidden>
+              <div class="wf-batch-head">
+                <button type="button" class="wf-batch-back" data-wf-back>‹ 返回</button>
+                <strong>收藏设置</strong>
+              </div>
+              <button id="wf-batch-fav-unfav" type="button" role="menuitem" onclick="wallBatchFavorite('favorite')">收藏未收藏的…</button>
+              <button id="wf-batch-fav-unfav-cancel" type="button" role="menuitem" onclick="wallBatchFavorite('unfavorite')">取消已收藏的…</button>
+            </div>
+            <div class="wf-batch-view" data-wf-view="more" hidden>
+              <div class="wf-batch-head">
+                <button type="button" class="wf-batch-back" data-wf-back>‹ 返回</button>
+                <strong>更多操作</strong>
+              </div>
+              <div class="wf-menu-label">整理</div>
+              <button type="button" role="menuitem" onclick="wallBatchAction('owner')">更改所属作品…</button>
+              <button id="wf-batch-more-group" type="button" role="menuitem" onclick="wallBatchAction('group')">移动到分组…</button>
+              <button type="button" role="menuitem" onclick="wallBatchAction('labels')">替换标记…</button>
+              <button id="wf-rename" type="button" role="menuitem" onclick="wallBatchAction('rename')">重命名…</button>
+              <div id="wf-batch-desktop-multi-wrap">
+                <div class="wf-menu-label">桌面壁纸</div>
+                <button id="wf-batch-desktop-multi" type="button" role="menuitem" onclick="wallAction('desktop')">选一张设为桌面壁纸…</button>
+              </div>
+              <div class="wf-menu-label">回收</div>
+              <button type="button" role="menuitem" data-wf-batch-view="trash">
+                移入回收站…<span class="wf-chev" aria-hidden="true">›</span></button>
+            </div>
+            <div class="wf-batch-view" data-wf-view="trash" hidden>
+              <div class="wf-batch-head">
+                <button type="button" class="wf-batch-back" data-wf-back="more">‹ 返回</button>
+                <strong>移入回收站</strong>
+              </div>
+              <button id="wf-batch-trash-app" type="button" role="menuitem" onclick="wallBatchAction('trash')">移入应用回收站（可恢复）</button>
+              <button id="wf-recycle" type="button" role="menuitem" onclick="wallBatchAction('delete')">送入 Windows 回收站</button>
+            </div>
+          </div>
+        </div>
         <select id="wf-sort" class="wf-sort-native" aria-hidden="true" tabindex="-1" hidden>
           <option value="name">文件名</option><option value="new">最近修改</option><option value="size">文件大小</option>
         </select>
       </div>
-      <div id="wf-selection-row" class="wf-row wf-row-selection" hidden>
-        <span id="wf-sel-count" class="status-line">未选择</span>
-        <span class="wf-selection-actions">
-          <button type="button" class="btn ghost" onclick="wallClearSelection()">取消选择</button>
-          <button type="button" class="btn ghost" onclick="wallSelectionInfo()">查看信息</button>
-          <span class="lib-menu-wrap">
-            <button id="wf-batch-btn" type="button" class="btn"
-                    aria-haspopup="menu" aria-expanded="false" aria-controls="wf-batch-menu">操作 ▾</button>
-            <span id="wf-batch-menu" class="lib-menu wf-batch-menu" role="menu" aria-label="所选壁纸操作" hidden>
-              <button type="button" role="menuitem" onclick="wallAction('desktop')">桌面壁纸</button>
-              <div class="wf-menu-sep" role="separator"></div>
-              <button type="button" role="menuitem" onclick="wallAction('owner')">改归属</button>
-              <button type="button" role="menuitem" onclick="wallAction('group')">移动分组</button>
-              <div class="wf-menu-sep" role="separator"></div>
-              <button id="wf-rename" type="button" role="menuitem" onclick="wallAction('rename')">重命名</button>
-              <button type="button" role="menuitem" onclick="wallAction('favorite')">收藏</button>
-              <button type="button" role="menuitem" onclick="wallAction('unfavorite')">取消收藏</button>
-              <button type="button" role="menuitem" onclick="wallAction('labels')">标记</button>
-              <div class="wf-menu-sep" role="separator"></div>
-              <button type="button" role="menuitem" onclick="wallAction('trash')">移出壁纸库</button>
-              <div class="wf-menu-sep danger" role="separator"></div>
-              <button id="wf-recycle" type="button" role="menuitem" onclick="wallAction('delete')">删除…</button>
-            </span>
-          </span>
-        </span>
-      </div>
+      <div id="wf-filter-hint" class="wf-filter-hint" role="status" hidden></div>
         </div>
       </div>
       </div>
       </div>
-      <!-- 以下随列表滚走 -->
+      <!-- 以下随列表滚走; 完整路径与统计在「壁纸夹信息」弹窗 -->
       <div class="wf-info-row">
-        <span id="wf-dir" class="status-line"></span>
-        <span id="wf-scan-tip" class="status-line"></span>
+        <button id="wf-folder-info-btn" type="button" class="btn ghost" onclick="wallFolderInfo()">壁纸夹信息</button>
+        <span id="wf-scan-status-line" class="status-line" role="status"></span>
       </div>
-      <div id="wf-stats" class="stats-grid"></div>
+      <div id="wf-stats" class="stats-grid" hidden></div>
       <div id="wall-card" class="wall-card hidden">
         <div class="wall-head">
           <span class="wall-title">🖼️ 当前桌面壁纸</span>
@@ -641,8 +693,13 @@
           <span id="wall-badges"></span>
           <span id="wall-pos" class="wall-badge pos"></span>
           <span class="lib-spacer"></span>
-          <button id="wall-refresh" class="btn ghost" onclick="wallRefresh()" title="立即刷新">↻</button>
-          <button id="wall-fold" class="btn ghost" onclick="wallFold()" title="收起 / 展开">收起</button>
+          <button id="wall-prev" class="btn ghost wall-quick" onclick="wallAct('prev')"
+                  aria-label="上一张壁纸" title="切换到上一张">⏮️</button>
+          <button id="wall-next" class="btn ghost wall-quick" onclick="wallAct('next')"
+                  aria-label="下一张壁纸" title="切换到下一张">⏭️</button>
+          <button id="wall-refresh" class="btn ghost" onclick="wallRefresh()"
+                  aria-label="刷新当前桌面壁纸状态" title="刷新当前桌面壁纸状态">↻</button>
+          <button id="wall-fold" class="btn ghost" onclick="wallFold()" title="查看详情">详情</button>
         </div>
         <div id="wall-body" class="wall-body"></div>
       </div>
@@ -1011,10 +1068,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261129b"></script>
-<script src="/static/wallpaper-admin.js?v=20261129b"></script>
-<script src="/static/management-drawer-state.js?v=20261129b"></script>
-<script src="/static/management-toolbar.js?v=20261129b"></script>
+<script src="/static/app.js?v=20261129s"></script>
+<script src="/static/wallpaper-admin.js?v=20261129s"></script>
+<script src="/static/management-drawer-state.js?v=20261129s"></script>
+<script src="/static/management-toolbar.js?v=20261129s"></script>
 </body>
 </html>
 

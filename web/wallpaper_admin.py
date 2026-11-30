@@ -55,10 +55,11 @@ def register(app, server, notify):
     def targets(data):
         if server._WALL_FILES.get('status') == 'scanning':
             raise ValueError('归属扫描进行中，请结束后再整理')
-        wanted = names(data)
-        files, refused = server._wall_targets(wanted)
-        if refused or len(files) != len(wanted):
-            raise ValueError('；'.join(refused) or '文件已变化，请刷新列表')
+        _wall_dir, files, invalid = server._wall_stable_targets(data)
+        if invalid:
+            raise ValueError('；'.join(invalid))
+        if not files:
+            raise ValueError('请选择壁纸')
         with server._db() as db:
             result = []
             for name, file in files:
@@ -137,6 +138,25 @@ def register(app, server, notify):
                 items.append(item)
         return {'ok': True, 'items': items}
 
+    @app.post('/api/wallpaper/files/prepare')
+    @endpoint
+    def prepare_targets():
+        """确认前对所选文件取内容版本, 让确认清单与执行使用同一身份。"""
+        data = body()
+        files = targets(data)
+        base = {str(t.get('name') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        from core.wallpaper_trace import file_md5
+        out = []
+        for name, file, _row in files:
+            md5 = file_md5(file)
+            if not md5:
+                raise ValueError(name + '：读不到文件内容')
+            item = dict(base.get(name) or {})
+            item.update(name=name, path=str(file), content_md5=md5)
+            out.append(item)
+        return {'ok': True, 'targets': out}
+
     @app.post('/api/wallpaper/files/edit')
     @endpoint
     def edit():
@@ -176,7 +196,8 @@ def register(app, server, notify):
                     db.conn.execute('UPDATE wallpaper_files SET ' + ','.join(k + '=?' for k in values) + ' WHERE file_name=?',
                                     (*values.values(), name))
         notify()
-        return {'ok': True, 'updated': len(files)}
+        return {'ok': True, 'updated': len(files),
+                'targets': [name for name, _, _ in files]}
 
     @app.post('/api/wallpaper/files/rename')
     @endpoint
@@ -212,6 +233,11 @@ def register(app, server, notify):
     @app.post('/api/wallpaper/files/trash')
     @endpoint
     def trash():
+        # 与换图共用保护: 应用内回收同样不能在切换后落到另一个文件上
+        with server._WALL_OP_LOCK:
+            return _trash_body()
+
+    def _trash_body():
         files = targets(body())
         current_guard(files)
         root = server._trash_root().resolve()
@@ -242,7 +268,8 @@ def register(app, server, notify):
             server.audit_log.record('delete', '移出壁纸库', f'{len(done)} 张壁纸移入应用回收站')
         except OSError:
             pass
-        return {'ok': True, 'moved': len(done), 'failed': failed}
+        return {'ok': True, 'moved': len(done), 'targets': done,
+                'failed': failed}
 
     @app.get('/api/wallpaper/trash')
     @endpoint

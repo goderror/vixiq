@@ -49,6 +49,11 @@ main.management-compact .management-main {
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
+  /* 收起后不可见控件必须退出 Tab 顺序 (不能只靠 height:0/opacity:0) */
+  visibility: hidden;
+}
+main.management-compact.management-peek .management-main {
+  visibility: visible;
 }
 /* 简化菜单里不显示标题与筛选 */
 main.management-compact.management-peek .management-heading,

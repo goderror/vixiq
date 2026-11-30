@@ -2949,7 +2949,17 @@ class WallWidget:
                 self._log("桌面小控件: 「所在文件夹」" + self._rac(
                     self._post("/api/wallpaper/open-folder")))
             elif key == "recycle":
-                r = self._post("/api/wallpaper/recycle")
+                # 先按卡片上的对象索取确认身份; 卡片已被换掉时 prepare 会拒绝,
+                # 不会拿旧卡片确认另一个文件 (2026-11-29 P0-1)。
+                prep = self._post("/api/wallpaper/recycle/prepare",
+                                  {k: f.get(k) for k in
+                                   ("path", "file_id", "mtime_ns", "size")})
+                if prep.get("status") != "ok" or not prep.get("identity"):
+                    self._log("桌面小控件: 「移出壁纸」准备失败: "
+                              + self._rac(prep))
+                    self._force_refresh()
+                    return
+                r = self._post("/api/wallpaper/recycle", prep["identity"])
                 self._log(f"桌面小控件: 「移出壁纸」({f.get('name') or '?'}) " + self._rac(r))
                 self._adopt_action_result(r)
             elif key == "library":
@@ -2976,10 +2986,16 @@ class WallWidget:
             return
         self._force_refresh()              # 成功就当场换成下一张, 失败也能刷新回原样
 
-    def _post(self, path: str) -> dict:
+    def _post(self, path: str, payload: "dict | None" = None) -> dict:
         """POST 一个本地接口。服务端用 4xx/5xx 报业务错误 (例如「这张就是图库里的文件」),
         所以 HTTPError 也要把 body 读出来 —— 否则只剩「HTTP 400」, 猜不出为什么。"""
-        req = urllib.request.Request(self.base + path, data=b"", method="POST")
+        data = b""
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.base + path, data=data,
+                                     headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 return json.load(r)

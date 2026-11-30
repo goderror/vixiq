@@ -1,6 +1,6 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-11-29（当前前端版本 `20261129b`）。
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-11-30（当前前端版本 `20261129s`）。
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。思考要用中文。
 
@@ -10,7 +10,7 @@
 
 1. **一次只改一项**。用户明确要求「我一项项跟你说」，不要一次实现多个需求。
    上一轮一口气改了 7 项，被整体回退（见 §4.1）。有歧义先问，不要自行扩大范围。
-2. **改完必须验证**：`py_compile` + 全量冒烟（当前 184 用例，必须全过，2026-11-26 已 184/184 通过），同步相应程序/资源并验收安装版；仅更新交接文档按 §2.2 核对，不重启或部署程序。
+2. **改完必须验证**：`py_compile` + 全量冒烟（当前 199 用例，必须全过，2026-11-29 已 199/199 通过），同步相应程序/资源并验收安装版；仅更新交接文档按 §2.2 核对，不重启或部署程序。
 3. **不碰安全红线**（§7）：绝不自动删文件、R18 不加载真实像素、不 force push。
 
 ---
@@ -113,7 +113,7 @@
 ### 3.1 版本串
 
 `index.html` 里 `style.css?v=` 与 `app.js?v=` 必须同值，**且 `autotest/smoke_all.py` 里有 4 处同样的断言**。
-改前端后一起升（当前源码 `20261129b`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
+改前端后一起升（当前源码 `20261129s`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
 2026-11-16 新增的三个共享菜单资源同样带版本串（`management-drawer-state.js` / `management-toolbar.js` / `management-toolbar.css`）。
 
 ### 3.2 文案与风格
@@ -1231,6 +1231,253 @@
   `0314e400d65c…`、style.css `6e7bd9d62e49…`；两处配置哈希未变。
   安装版 7810 前端 `20261129b-1795885327-1795876550-1795859951`、健康正常。
   交接见 `trae-20261129b-network-thumb-late-retry-handoff-20261129.md`。
+
+### 4.105 壁纸管理工具栏两行重排（2026-11-29，前端 `20261129c`，已发布到安装版）
+
+- 依据 `_dev_runtime/diagnostics/trae-wallpaper-toolbar-redesign-plan-20261129.md`：
+  桌面固定两行控件，第一行范围 → 搜索 → 排序 → 全选/收起，第二行筛选 → 作品 →
+  分组 → 清除筛选 │ 扫描/整理；页码与总数留在工具栏顶部，标题仅视觉隐藏。
+- 仅作用于 `#tab-wallpapers` 的样式：控件 30px 高、1px 边线、7px 圆角、组内/行间
+  6px；搜索框 280–520px；作品 220px、分组 170px（长名称省略，`title` 看全名）；
+  信息行距筛选行 17px，桌面路径单行省略、窄窗折行。
+- 选中态第二行同高换成「已选 N 张 [取消选择] [查看信息] [操作 ▾]」，第一行继续可用；
+  窄窗用「取消/查看」短文案，320px 三个入口仍可点。
+- 窄窗（≤980）保持搜索 + 更多 / 范围 + 排序 + 筛选两行；排序保留方向箭头与独立
+  展开符，更多菜单含扫描、整理、全选、收起，筛选弹层含作品/分组且受视口限宽。
+  320px 隐藏分页首尾按钮，保持总数与页码一行；实测 `scrollW == innerWidth`。
+- 搜索清空按钮补上缺失的 `#wf-search-clear` 接线：空输入隐藏、有输入只显示一个 ×，
+  点击/原生清空（`search` 事件）都会立即刷新；清除筛选不影响搜索。
+- 回归：`check_wallpaper_toolbar_ui.py` 通过（两行/焦点/Esc/筛选/清空/选中/390/320/
+  菜单/吸顶收展）；`measure_wallpaper_toolbar.py` 实测 1280/1024/390/320 两行均
+  30px、信息行距 17px、无横向溢出。截图（源码隔离 + 安装版 7810）在
+  `_dev_runtime/diagnostics/wallpaper-toolbar-{before,after,after-install}/`。
+- 全量冒烟 **199/199**（192.16 s，`autotest/SMOKE_REPORT.md`）。
+- **发布**：回滚清单 `_dev_runtime/backups/publish-20261129c-20261129-021900.json`
+  （3 个旧文件哈希、6 个替换项、新增备份 240,958 字节）。候选/dist/安装版
+  index.html `61dbce0d2fe8…`、style.css `47e4d34ced22…`、wallpaper-admin.js
+  `7b1131283770…`；两处 `config/user.json` 哈希未变。安装版 7810 前端
+  `20261129c-1795885327-1795889521-1795889516`、健康正常。
+  交接见 `trae-20261129c-wallpaper-toolbar-redesign-handoff-20261129.md`。
+
+### 4.106 壁纸管理 UX 复审：卡片抽屉/字段筛选/弹层边界/可逆跨页全选（2026-11-29，前端 `20261129d`）
+
+- 依据 `_dev_runtime/diagnostics/trae-wallpaper-management-ux-audit-20261129.md`。
+- **图 1**：卡片悬停抽屉只保留 `.wf-meta` 正文；克隆时移除角标/图/勾选框/按钮/标题，
+  并去掉所有 `title`，不再和原生提示重叠。图库原图卡只保留一个绝对角标，底部不再
+  重复「图库原图」；紧凑态保留 `⋯` 入口，点开是只读原图详情（完整路径、复制、预览、
+  在图库中查看作品）。
+- **图 2**：归属性字段拆成「归属/作品/分组」独立字段（标签在 select 外，长名称不会
+  盖掉字段名），「仅收藏」「仅同图版本」各自独立开关；壁纸库新增来源字段
+  「全部来源/壁纸夹文件/图库原图」。归属=未归属与作品条件冲突时给出提示和
+  「解除作品条件」。窄窗把同一组字段收进筛选面板，入口显示生效数。
+- **图 3**：`wfPositionMenu` 统一给排序/筛选/工具/已选批量菜单做视口定位：左侧入口
+  左对齐、右侧靠右、空间不足翻到上方，底部预留移动导航，超高内部滚动；窗口
+  resize/主列表滚动/Esc 可靠收起并把焦点还给入口。
+- **全选**：常驻方框改为可逆开关，按当前搜索/筛选的**全部可管理结果**跨页选择；
+  半选显示横杠；再点一次清空当前范围选择（含页外）。图库原图不可选，仅有原图或
+  零结果时禁用并说明原因。第二行右侧显示「已选 N · 页外 M」，面板分开本页/其他页/
+  不符合筛选，支持逐项取消、仅保留本页、选中本页与取消全部。壁纸夹/壁纸库各自保留
+  页码和选择，切换范围不串选。
+- **布局**：桌面第一行范围/搜索/排序/全选/工具，第二行字段/开关/已选摘要；工具菜单
+  合并扫描、分组、清理副本、壁纸夹信息和收起/展开。窄窗两行，320px `scrollW ==
+  innerWidth`；分页只留上一页/下一页并用短口径。收起后结果数和「已选 N」保留在
+  分页行，共用吸顶菜单在收起时 `visibility:hidden` 退出 Tab 顺序。
+- 搜索支持中文组合输入结束后筛选；空态按原因给清空搜索/清除筛选/到壁纸库；排序
+  一次打开可调字段和方向，方向文案随字段变化（最新在前/从大到小）；壁纸夹信息弹窗
+  汇总目录、张数、大小、已归属、同图组、登记/可浏览原图；回收拆成「移入应用回收站」
+  与「送入 Windows 回收站」两个明确去向并列出目标文件。
+- 回归：`check_wallpaper_ux_audit_ui.py` 覆盖两行、字段组合、范围暂停/恢复、三档
+  弹层边界、跨页全选/取消/半选、范围独立页码与选择、来源筛选、抽屉去重、详情和
+  壁纸夹信息；`capture_wallpaper_ux_audit.py` 输出图 1–3 与全选前后取消截图到
+  `_dev_runtime/diagnostics/wallpaper-ux-audit-{before,after}/`。
+- 全量冒烟 **199/199**（177.82 s），日志
+  `_dev_runtime/diagnostics/trae-20261129d-wallpaper-ux-audit-smoke.log`。
+- **发布**：回滚清单 `_dev_runtime/backups/publish-20261129d-20261129-044056.json`
+  （5 个旧文件哈希、10 个替换项、新增备份 1,093,353 字节）。候选/dist/安装版
+  index.html `5d98ba602cb8…`、style.css `12ddf9fe1d6c…`、wallpaper-admin.js
+  `44096d937e2a…`、app.js `27214077d089…`、management-toolbar.css
+  `fc3e0840b370…`；两处 `config/user.json` 哈希未变。安装版 7810 前端
+  `20261129d-1795897808-1795897779-1795897813`、健康正常。
+  交接见 `trae-20261129d-wallpaper-ux-audit-handoff-20261129.md`。
+
+### 4.107 壁纸管理 P1-4~P1-6 界面返修（2026-11-29，前端 `20261129e`）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md`
+  新增的三条界面返修；P0/P1-1~P1-3/P2 不在本轮。
+- **P1-4 全选三态**：方框固定 16px，勾用 4×8 的 CSS 边框旋转绘制，半选用
+  居中 2px 横杠，全部相对方框中心定位，不再用 ✓ 字形/继承 28px 行高。桌面全选后
+  显示「取消全选」，窄窗显示可见短文案「取消」；320px 不再隐藏文字，通过 3px
+  间距/5px 内边距维持两行。禁用态灰底。100/125/150%、390、320 与空选/半选/
+  全选/取消四态矩阵见 `wallpaper-p1-fixes-after/p1-4-select-all-matrix.png`。
+- **P1-5 筛选开关**：两个开关内加固定 13px 方框；开启态用
+  `#wf-extra-tools/#wf-filters` 双 ID 选择器压过通用按钮白底，显示淡蓝底、蓝边、
+  实心蓝方框白勾；hover 更深，移开、聚焦仍保持勾号和底色；禁用有原因提示。
+  桌面与窄窗面板共用同一套类；矩阵见 `p1-5-toggle-states.png`，窄窗面板见
+  `p1-5-toggle-390.png`。
+- **P1-6 已选面板分层**：`#wf-batch-menu` 拆成 main/detail/favorite/more/trash
+  五个视图。一级只留清空选择、查看、常用动作和「更多操作」；单选显示详情/设桌面/
+  收藏状态/更多，多选显示所选明细/移组/收藏所选或收藏设置/更多。收藏全同态直接给
+  单项动作，混合态进二级分别处理未收藏/已收藏；页外目标沿用确认。更多操作按
+  整理/桌面壁纸/回收分组，单选有重命名、多选省略且主面板移组不重复；回收二级
+  明确应用/Windows 两个去向。子面板 Esc/返回逐级回退（trash→more→main），关闭
+  后焦点回已选入口，目标弹窗关闭回入口。截图：
+  `p1-6-single-vs-multi-1280.png`、`p1-6-single-vs-multi-320.png`、
+  `p1-6-single-more-1280.png`、`p1-6-multi-fav-all-1280.png`、
+  `p1-6-multi-mixed-main-1280.png`、`p1-6-multi-mixed-favorite-1280.png`、
+  `p1-6-multi-detail-1280.png`、`p1-6-multi-more-1280.png`、
+  `p1-6-trash-1280.png`。另补 `p1-1-color-thumbnail-hover-1280.png`：高饱和合成
+  缩略图上「图库原图」角标仍可读，悬停抽屉不重复角标。
+- 回归：`check_wallpaper_p1_fixes.py` 覆盖三态/连点两次/320 文案、开关 on/off/
+  hover/禁用、单选与多选各状态、收藏混合、页外明细、Esc 逐级、320 菜单边界；
+  `check_wallpaper_ux_audit_ui.py` 继续通过。全量冒烟 **199/199**（190.38 s），
+  日志 `_dev_runtime/diagnostics/trae-20261129e-wallpaper-p1-smoke.log`。
+- **发布**：回滚清单 `_dev_runtime/backups/publish-20261129e-20261129-120311.json`
+  （4 个旧文件哈希、8 个替换项、新增备份 1,111,765 字节）。候选/dist/安装版
+  index.html `493f6b383935…`、style.css `539029596491…`、wallpaper-admin.js
+  `2977ed1a26b2…`、app.js `c3e8bfa0e473…`；两处 `config/user.json` 哈希未变。
+  安装版 7810 前端 `20261129e-1795924101-1795923832-1795924255`、健康正常。
+  截图（源码 + 安装版）：`wallpaper-p1-fixes-after/`、
+  `wallpaper-p1-fixes-after-install/`。
+  交接见 `trae-20261129e-wallpaper-p1-fixes-handoff-20261129.md`。
+
+### 4.121 壁纸 P2 补修：夹内单张且当前在夹外（2026-11-30，前端 `20261129s`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129r-wallpaper-p2-recheck-20261130.md`。
+- `switch.can_step` 只在候选 ≥2 时为真，与实际 `_step_wallpaper` 共用可用性真值；新增 `single_other`（夹里仅一张且不是当前这张），前端禁用按钮并提示「壁纸夹里只有另一张图片，当前壁纸不在其中」。
+- 保留：无当前壁纸从候选（含单张）起步、当前在夹外且多候选可切、配置优先与回退规则。
+- 回归：`check_wallpaper_p2_switch.py` 后端替身 + `check_wallpaper_p2_feedback.py` 隔离 Edge 通过；全量 **199/199**（165.38 s），日志 `trae-20261130-wallpaper-p2s-smoke.log`；P0、P1-1、P1-2、P1-3、P1-5、P1-4/5/6 回归通过。
+- **发布（2026-11-30）**：已构建并发布，候选 7813 验收通过（`built_at 2026-11-30 11:08:44`，前端 `20261129s-1796008124-1796008124-1796008124`）；`dist/vixiq` 与安装版 7810 均为 `20261129s`，静态资源哈希一致，两处 `config/user.json` 未变，安装版健康正常。回滚清单 `_dev_runtime/backups/publish-20261129s-20261130-111028/publish.json`（备份 15,600,854 字节，replace 14 / add 0 / skip 1586，哈希复核 0 差异）。GitHub 未推送。
+
+### 4.120 壁纸 P2 补修：换图可用性与扫描恢复（2026-11-30，前端 `20261129r`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129q-wallpaper-p2-recheck-20261130.md` 两处交叉场景。
+- current 的 `switch` 增加 `can_step`/`reason`，按 `_step_wallpaper` 真值计算（空夹 `empty`、仅当前 `only_current`）；`renderWallCard` 据此禁用上一张/下一张并说明原因，配置优先/回退/无当前起步规则不变。
+- `wallScanResume` 在 done/idle 时清理旧错误与进度入口、恢复扫描按钮并保留正确摘要；error/进行中语义不变。
+- 回归：`check_wallpaper_p2_switch.py` 后端替身 + `check_wallpaper_p2_feedback.py` 隔离 Edge（含真实应用导航切页）通过；全量 **199/199**（170.69 s），日志 `trae-20261130-wallpaper-p2r-smoke.log`；P0、P1-1、P1-2、P1-3、P1-5、P1-4/5/6 回归通过。
+- **发布**：源码 `20261129r`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p2r-recheck-handoff-20261130.md`；总账 P2 已改为通过，发布待用户确认。
+
+### 4.119 壁纸 P2：信息反馈收尾（2026-11-30，前端 `20261129q`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md` 的 P2 与审计文档第 3、5、6 节。
+- ①「壁纸夹信息」收纳完整路径与统计；图库原图按 `stats.library_refs` 显示登记数并单列 `library_items` 可浏览数，差额说明根外/不可读；主区移除四张统计卡与常驻路径，只留入口与扫描状态；320 px 长路径在弹窗内换行。
+- ② 归属扫描改用共用进度组件：准备阶段流动条（无 0%/0/0），已知总量显示 N/M；分页行「扫描准备中／扫描中 N/M」入口；扫描失败、连续读取进度失败、空目录分别反馈；切页经 `wallScanResume()` 找回任务。
+- ③ 当前桌面缺来源记录显示「来源未记录」；`/api/wallpaper/current` 与 next/prev 返回 `switch`/`switch_dir`，按钮提示与 toast 同源；配置壁纸夹优先，未配置回退当前文件目录，无候选时按钮禁用。
+- 附带修复断点重排焦点竞态：resize 先收起菜单导致焦点落 body 时，用壁纸页最后一次焦点兜底恢复。
+- 回归：`check_wallpaper_p2_switch.py` 后端替身 + `check_wallpaper_p2_feedback.py` 隔离 Edge 通过；全量 **199/199**（167.13 s），日志 `trae-20261130-wallpaper-p2-smoke2.log`；P0、P1-1、P1-2、P1-3、P1-5、P1-4/5/6 回归通过。
+- **发布**：源码 `20261129q`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p2-feedback-handoff-20261130.md`；总账 P2 已改为通过，壁纸整改单全部编号均有源码替身验收，发布待用户确认。
+
+### 4.118 壁纸 P1-5 尾项：开启态悬停与聚焦样式（2026-11-30，前端 `20261129p`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md` 的「P1-5 两个筛选开关要看得出开和关」。
+- 开启态同时用 `.is-on` 与 `aria-pressed="true"` 驱动，蓝底/蓝边/白勾以最终约束声明，通用 `.btn:hover` 的浅灰不再覆盖。
+- hover 与 `:focus-visible` 使用更深的蓝底与实心蓝边；移开后恢复淡蓝底；来源暂停时保留蓝底蓝边并叠加禁用/`is-paused`。
+- 回归：`check_wallpaper_p1_5_toggle.py` 隔离 Edge 通过（1280 与 320 的关闭/开启悬停计算色、逐项/同时开启、暂停与恢复、列表与计数）；全量 **199/199**（195.48 s），日志 `trae-20261130-wallpaper-p1-5-smoke.log`；P1-2、P1-3、P1-4/5/6 回归通过。
+- **发布**：源码 `20261129p`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-5-toggle-handoff-20261130.md`；总账 P1-5 已改为通过，下一项 P2。
+
+### 4.117 壁纸 P1-3：键盘焦点与收起态入口（2026-11-30，前端 `20261129o`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md` 的「P1-3 键盘焦点和收起态入口」。
+- 页码 Enter 翻页后焦点留在新页码输入；跨断点重排恢复到同一可见筛选字段，字段被收进关闭面板时退到「筛选」入口；桌面→窄屏退回可见筛选按钮。
+- 壁纸/原图详情打开时焦点进入弹窗，Tab 在弹窗内循环，Esc 关闭并经 `__wallFocusAfterModalEl` 恢复到原卡片入口。
+- 收起态分页行「已选 N」由 span 改为可聚焦按钮，与桌面所选按钮共用 `#wf-batch-menu`；菜单移到 `#tab-wallpapers` 下避免被收起态隐藏容器挡住。
+- 320 px 保留「全选」短文案；筛选字段包进 `role="group" aria-label="筛选条件"` 的 `display:contents` 容器。
+- 回归：`check_wallpaper_p1_3_keyboard.py` 隔离 Edge 通过；全量 **199/199**（169.72 s），日志 `trae-20261130-wallpaper-p1-3-smoke3.log`；P1-2 与 P1-4/5/6 回归通过。
+- **发布**：源码 `20261129o`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-3-keyboard-handoff-20261130.md`；总账 P1-3 已改为通过，下一项 P1-5 尾项。
+
+### 4.116 壁纸 P1-2 收尾：归属纳入专用条件 + 扫描直达清关键词（2026-11-30，前端 `20261129n`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129m-wallpaper-p1-2-recheck-20261130.md` 的两处交叉补测。
+- 归属（已归属/未归属）纳入壁纸夹专用条件：图库原图或混排来源时暂停执行但保留选择，归属下拉禁用并显示原因，暂停条件不计入生效筛选数；切回「壁纸夹文件」自动恢复。作品筛选和关键词仍是通用条件。
+- 扫描摘要「看同图版本/看未归属」被用户主动点击时清空原搜索关键词并提示「已切换到壁纸夹，查看本次扫描结果，原搜索暂不生效」，普通来源切换仍保留关键词。
+- `wallFilterEntries`/`wallFilterCount`/`wallSyncFiltersUI` 统一按 `wallOnly` 门控；T184 补归属暂停口径断言。
+- 回归：`check_wallpaper_p1_2_filters.py` 隔离 Edge 通过（归属暂停/恢复、两种入口带关键词扫描直达、提示可见）；全量 **199/199**（165.06 s），日志 `trae-20261130-wallpaper-p1-2n-smoke2.log`；P1-4/5/6 界面回归通过。
+- **发布**：源码 `20261129n`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-2n-recheck-handoff-20261130.md`；总账 P1-2 保持通过（替身），下一项 P1-3。
+
+### 4.115 壁纸 P1-2：来源筛选暂停/恢复与扫描直达（2026-11-30，前端 `20261129m`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md` 的 P1-2。
+- 收藏、同图、分组改为壁纸夹专用条件：图库原图/混排来源时暂停但保留状态，控件禁用并提示；切回「壁纸夹文件」自动恢复，不再清空。全部来源下点仅收藏会被明确拦下。
+- 扫描摘要「看同图版本/看未归属」先切回壁纸夹来源，清理冲突条件后再载入对应视图。
+- `wallFilesPaint` 在条件暂停时不再误进同图分组视图；T184 混排分组断言按新口径更新。
+- 回归：`check_wallpaper_p1_2_filters.py` 隔离 Edge 通过；全量 **199/199**（186.29 s），日志 `trae-20261130-wallpaper-p1-2-smoke.log`；P1-4/5/6 界面回归通过。
+- **发布**：源码 `20261129m`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-2-filters-handoff-20261130.md`；总账 P1-2 已改为通过，下一项 P1-3。
+
+### 4.114 壁纸 P1-1 收尾：只读入口不发 prepare（2026-11-30，前端 `20261129l`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129j-wallpaper-p1-1-recheck-20261130.md` 的「20261129k 独立复验补充」。
+- `wallAction` 在 `wallPrepareTargets` 之前先分流 `preview` 与 `work`：预览走原预览链路，查看作品用列表已加载的 `artwork_id`；两者不读取壁纸内容、不发 prepare。
+- 文件编辑、回收、重命名、设桌面仍经过 prepare 与完整身份复核。
+- 回归：`check_wallpaper_p1_1_targets.py` **10 项替身全过**（含只读入口 prepare 0 次、预览 1、作品导航 1）；全量 **199/199**（170.25 s），日志 `trae-20261130-wallpaper-p1-1-readonly-smoke.log`；P1-4/5/6 界面回归通过。P0 保护保留。
+- **发布**：源码 `20261129l`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-1-readonly-handoff-20261130.md`；总账 P1-1 已改为通过（替身），下一项 P1-2。
+
+### 4.113 壁纸 P1-1 返修：完整名单/单选设桌面/内容版本（2026-11-30，前端 `20261129k`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129j-wallpaper-p1-1-recheck-20261130.md`。
+- **完整名单**：`wallTargetManifest` 改为滚动区显示全部目标，逐行标注本页/其他页/筛选外；页外收藏等改用 `wallConfirmTargets` 统一浮层，不再截 20 行。5000 上限保留。
+- **多选设桌面**：候选列表只用于单选；提交只带最终选择的一张稳定目标，服务端按该快照校验。旧的名字-only 调用兼容保留。
+- **内容版本**：新增 `/api/wallpaper/files/prepare`，确认前对所选文件取内容 MD5 并绑定清单；`files/edit`、`rename`、`trash`、`recycle`、`use` 执行前复核。列表浏览不逐张算指纹。
+- 回归：`check_wallpaper_p1_1_targets.py` **10 项替身全过**；全量 **199/199**（171.32 s），日志 `trae-20261130-wallpaper-p1-1-smoke.log`；P1-4/5/6 界面回归通过。P0 保护保留。
+- **发布**：源码 `20261129k`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261130-wallpaper-p1-1-recheck-fixes-handoff-20261130.md`；总账 P1-1 已改为通过（替身），下一项 P1-2。
+
+### 4.112 壁纸 P1-1：选中清单与实际提交稳定绑定（2026-11-29，前端 `20261129j`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md` 的 P1-1。
+- 列表清单补 `dir/path/mtime_ns/file_id`；前端 `wallStableTargets` 让确认清单、请求体和回执使用同一批目标。
+- 页外/筛选外目标在确认中逐个列出；编辑/回收/重命名/设为桌面弹窗附完整目标清单。失效项与超过 5000 张有明确提示，失败保留选择。
+- 服务端 `_wall_stable_targets()` 校验壁纸夹、路径、大小、纳秒时间和文件对象；`files/edit`、`rename`、`trash`、`recycle`、`use` 共用。换目录、同名替换、失效项均拒绝且不改文件/库；两个回收接口接入 `_WALL_OP_LOCK`。
+- 回归：`check_wallpaper_p1_1_targets.py` **8 项替身全过**；全量 **199/199**（220.97 s），日志 `trae-20261129j-wallpaper-p1-1-smoke.log`；P1-4/5/6 界面回归通过。P0 保护保留。
+- **发布**：源码 `20261129j`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261129j-wallpaper-p1-1-targets-handoff-20261129.md`；总账 P1-1 已改为通过（替身），下一项 P1-2。
+
+### 4.111 壁纸 P0 四次返修：文件对象/内容版本与换图回收互斥（2026-11-29，前端 `20261129i`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129f-wallpaper-p0-recheck-20261129.md` 的「20261129h 独立复验补充」两条。
+- **P0-1 对象与内容版本**：新增 `/api/wallpaper/recycle/prepare`，按卡片路径/文件对象/时间/大小签发身份，返回配置目录、完整路径、文件名、纳秒时间、大小、`file_id`（卷+文件索引）和 `content_md5`。网页与小控件先取身份再确认；切换前、切换后都复核对象与内容。同路径保留时间 `os.replace`、同对象内容变化均 409，换图/回收 0。
+- **P0-2 换图与回收互斥**：新增 `_WALL_OP_LOCK`，`/api/wallpaper/use`、next/prev、裁剪设置和两条回收共用。回收未完成时换图等待并在拿到锁后重核目标；换图先成为当前壁纸时回收在入口/最终派发复核中跳过。
+- 回归：`check_wallpaper_p0_fixes.py` **32 项替身全过**（含两个真实请求交叉执行）；全量 **199/199**（218.05 s），日志 `trae-20261129i-wallpaper-p0-smoke.log`；P1-4/5/6 界面回归 `trae-20261129i-wallpaper-p1-regress.log` 通过。
+- **发布**：源码 `20261129i`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261129i-wallpaper-p0-object-and-lock-handoff-20261129.md`；总账 P0 两行已改为通过（替身），下一项 P1-1。
+
+### 4.110 壁纸 P0 三次返修：目录/文件绑定与最终派发保护（2026-11-29，前端 `20261129h`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129f-wallpaper-p0-recheck-20261129.md` 的「20261129g 独立复验补充」三条；只改 P0。
+- **P0-1 确认绑定实际目录和文件**：`/api/wallpaper/recycle` 要求同时带 `wall_dir/path/name/mtime_ns/size`，空身份不再回退到请求时刻的当前壁纸；切换前重核当前桌面与配置目录。A/B 同名同大小同纳秒但内容不同时，A 的旧确认在切到 B 后 409，换图/回收 0。网页按 `wallData.file` 回传，小控件按卡片 `file` 回传。
+- **P0-2 最终派发前当前壁纸保护**：完成所有耗时校验后、调用 `_recycle_files` 前再读一次当前桌面；最后一轮 MD5 期间切成当前壁纸的项跳过，其余回收。
+- **P0-2 保留原图版本保护**：候选与保留原图作为同一记录进入最终复核；原图删除、替换、不可读或版本变化都跳过，保留壁纸副本。
+- 回归：`check_wallpaper_p0_fixes.py` **28 项替身全过**；全量 **199/199**（204.23 s），日志 `trae-20261129h-wallpaper-p0-smoke.log`；P1-4/5/6 界面回归 `trae-20261129h-wallpaper-p1-regress.log` 通过。
+- **发布**：源码 `20261129h`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261129h-wallpaper-p0-final-bindings-handoff-20261129.md`；总账 P0 两行已改为通过（替身），下一项 P1-1。
+
+### 4.109 壁纸 P0 二次返修：纳秒/目录/批次/临界点（2026-11-29，前端 `20261129g`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129f-wallpaper-p0-recheck-20261129.md` 的四个附加场景；只改 P0，P1/P2 继续排队。
+- **P0-1 纳秒保真**：当前壁纸载荷 `file.mtime_ns` 改为字符串跨 JSON；前端原样回送，服务端按字符串比较。浏览器把 `1780000000000000100` 回送成 `1780000000000000000` 的问题不再出现。
+- **P0-1 配置目录保护**：新增 `wallpaper_recycle_dir()`，回收权限只认明确配置且当前有效的壁纸夹；未设置、失效、读不出只查看，不再回退当前文件目录；前端按 `file.wall_dir_state` 隐藏入口并说明。上一张/下一张仍用 `candidates_dir` 的旧回退口径。
+- **P0-2 扫描批次绑定**：扫描状态新增 `scan_id`；回收请求带 `scan_id` 与本次显示候选的 `size/md5`；旧批次或候选身份变化返回 409，扫描结果只更新本次处理那一轮。
+- **P0-2 临界点保护**：执行前重读当前桌面并重核候选大小/内容/原图；复核期间切成当前壁纸或同名替换的项跳过，其余回收；状态读不到时明确拒绝。
+- 回归：`check_wallpaper_p0_fixes.py` **25 项替身全过**；全量 **199/199**（211.60 s），日志 `trae-20261129g-wallpaper-p0-smoke.log`；P1-4/5/6 界面回归 `trae-20261129g-wallpaper-p1-regress.log` 通过。
+- **发布**：源码 `20261129g`，dist 与安装版 7810 仍为 `20261129e`。交接见 `trae-20261129g-wallpaper-p0-recheck-fixes-handoff-20261129.md`；总账 P0 两行已改为通过（替身），下一项 P1-1。
+
+### 4.108 壁纸回收 P0-1~P0-2 服务端复核（2026-11-29，前端 `20261129f`，未发布）
+
+- 依据 `_dev_runtime/diagnostics/codex-20261129d-wallpaper-ux-review-20261129.md`。
+  本轮只补 P0-1、P0-2，未动 P1/P2，未部署安装版。
+- **P0-1 当前壁纸回收**：`/api/wallpaper/recycle` 以服务端为准，当前文件在图库内
+  或配置壁纸夹外时只读；确认请求带 `name/mtime_ns/size`；无候选、换图失败、
+  确认期间变化均返回可读原因且回收调用 0；先成功 `apply_wallpaper` 再复核原文件
+  身份，最后用 `_wall_targets` + `_recycle_files` 走列表同款回收。当前壁纸载荷
+  新增 `mtime_ns`、`in_wall_dir`，前端据此隐藏回收入口并按结果显示实际去向。
+- **P0-2 副本清理**：`/api/wallpaper/dupes/recycle` 只接受本次扫描候选；执行前
+  核对扫描目录、路径、大小、现场 MD5、保留原图存在和当前桌面保护；失败项逐项
+  说明，允许部分成功；成功项更新扫描结果并补登记图库原图引用。副本表当前项
+  禁选、全选排除，确认列文件名/保留原图/大小，结果写「已送入 Windows 回收站
+  N 张 · X MB」。
+- 回归：`_dev_runtime/diagnostics/check_wallpaper_p0_fixes.py` 19 项替身通过；
+  全量 **199/199**（172.17 s），日志
+  `_dev_runtime/diagnostics/trae-20261129f-wallpaper-p0-smoke.log`；P1-4/5/6
+  界面回归 `trae-20261129f-wallpaper-p1-regress.log` 通过。T87 裸写护栏改用
+  `executemany`，T131 顺序断言改为先换图再回收确认原文件。
+- **发布**：源码 `20261129f`，dist 与安装版 7810 仍为 `20261129e`；待确认后再按
+  回滚清单流程同步。交接见
+  `trae-20261129f-wallpaper-p0-fixes-handoff-20261129.md`，总账已把 P0 两行改为
+  通过（替身），下一项 P1-1。
 
 ### 4.103 网络查询缩略图首屏优先 + 滚动补图（2026-11-29，前端 `20261129a`，已发布到安装版）
 

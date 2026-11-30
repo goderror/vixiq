@@ -18,8 +18,20 @@ class WallpaperAdminTests(WallpaperFixture):
         self.a = self.add_wall('700001_p0.png')
         self.b = self.add_wall('unowned.png', aid='', page=None)
 
+    def stable(self, names):
+        items = self.items()
+        return [{k: items[n].get(k) for k in
+                 ('name', 'dir', 'path', 'size', 'mtime_ns', 'file_id', 'md5')}
+                for n in names if n in items]
+
+    def raw(self, path, **data):
+        if data.get('names') and 'targets' not in data:
+            data['targets'] = self.stable(data['names'])
+            data['wall_dir'] = str(self.wall.resolve())
+        return self.client.post('/api/wallpaper/' + path, json=data)
+
     def post(self, path, **data):
-        r = self.client.post('/api/wallpaper/' + path, json=data)
+        r = self.raw(path, **data)
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue(r.get_json().get('ok'), r.get_json())
         return r.get_json()
@@ -37,7 +49,7 @@ class WallpaperAdminTests(WallpaperFixture):
 
     def test_specific_image_assignment_and_invalid_page_is_atomic(self):
         self.post('files/edit', names=[self.a.name], artwork_id='1700001', page_num=10)
-        bad = self.client.post('/api/wallpaper/files/edit', json={'names': [self.a.name, self.b.name], 'artwork_id': '700001', 'page_num': 99, 'favorite': True})
+        bad = self.raw('files/edit', names=[self.a.name, self.b.name], artwork_id='700001', page_num=99, favorite=True)
         self.assertEqual(bad.status_code, 400)
         row = self.items()[self.a.name]
         self.assertEqual((row['artwork_id'], row['page_num'], row['favorite']), ('1700001', 10, False))
@@ -79,7 +91,7 @@ class WallpaperAdminTests(WallpaperFixture):
         self.assertEqual(bad.status_code, 400)
         for values in ({'group_id': 999}, {'group_id': []}, {'labels': 'a'}, {'favorite': 'true'}, {'artwork_id': 'missing'}):
             with self.subTest(values=values):
-                r = self.client.post('/api/wallpaper/files/edit', json={'names': [self.a.name], **values})
+                r = self.raw('files/edit', names=[self.a.name], **values)
                 self.assertEqual(r.status_code, 400, r.get_json())
 
     def test_rename_preserves_content_and_manual_owner(self):
@@ -94,14 +106,14 @@ class WallpaperAdminTests(WallpaperFixture):
         before = self.a.read_bytes()
         for name in (self.b.name, '../x.png', 'CON.png', 'x.jpg', 'bad?.png'):
             with self.subTest(name=name):
-                r = self.client.post('/api/wallpaper/files/rename', json={'names': [self.a.name], 'new_name': name})
+                r = self.raw('files/rename', names=[self.a.name], new_name=name)
                 self.assertEqual(r.status_code, 400)
         self.assertEqual(self.a.read_bytes(), before)
 
     def test_current_wallpaper_is_protected_from_file_moves_and_disk_recycle(self):
         with patch.object(server, '_wallpaper_file', lambda: self.a), patch.object(server, '_recycle_files') as recycle:
             for path, extra in [('files/rename', {'new_name': 'new.png'}), ('files/trash', {}), ('files/recycle', {})]:
-                r = self.client.post('/api/wallpaper/' + path, json={'names': [self.a.name], **extra})
+                r = self.raw(path, names=[self.a.name], **extra)
                 self.assertEqual(r.status_code, 400, r.get_json())
             recycle.assert_not_called()
         self.assertTrue(self.a.exists())
@@ -175,7 +187,7 @@ class WallpaperAdminTests(WallpaperFixture):
 
     def test_scanning_rejects_mutation_without_touching_file(self):
         with patch.dict(server._WALL_FILES, {'status': 'scanning'}):
-            r = self.client.post('/api/wallpaper/files/edit', json={'names': [self.a.name], 'favorite': True})
+            r = self.raw('files/edit', names=[self.a.name], favorite=True)
             self.assertEqual(r.status_code, 400)
         self.assertFalse(self.items()[self.a.name]['favorite'])
 
@@ -184,7 +196,7 @@ class WallpaperAdminTests(WallpaperFixture):
         for path in ('files/edit', 'files/rename', 'files/trash', 'trash/restore'):
             self.assertEqual(self.client.post('/api/wallpaper/' + path, json=['bad']).status_code, 400)
         for name in ('../img/700001_p0.png', str(self.img / '700001_p0.png'), 'a/../700001_p0.png'):
-            r = self.client.post('/api/wallpaper/files/trash', json={'names': [name]})
+            r = self.raw('files/trash', names=[name])
             self.assertEqual(r.status_code, 400)
         self.assertEqual(before, {p.name: hashlib.md5(p.read_bytes()).hexdigest() for p in self.img.iterdir()})
 

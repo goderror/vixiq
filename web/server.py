@@ -57,6 +57,8 @@ from core.wallpaper_trace import (
     next_wallpaper,
     prev_wallpaper,
     candidates_dir,
+    wallpaper_dir,
+    wallpaper_recycle_dir,
     apply_wallpaper,
     find_wall_dupes,
     WALL_DEEP_CACHE,
@@ -2888,8 +2890,12 @@ def _shuffle_arg() -> bool:
 # 壁纸夹 7.4 GB / 1181 张, 全量算 MD5 要几十秒, 请求里等不起 → 后台线程扫 + 前端轮询进度。
 # 结果**只报告, 绝不自动删**: 删哪几条一律由界面上的勾选决定, 且只进 Windows 回收站 (可还原)。
 _WALL_DUPES = {"status": "idle", "stage": "", "done": 0, "total": 0,
-               "current": "", "error": "", "at": 0.0, "result": None}
+               "current": "", "error": "", "at": 0.0, "scan_id": "", "result": None}
 _WALL_DUPES_LOCK = threading.Lock()
+
+# 换图与回收共用: 回收进入系统操作到完成前, 其它入口不能把目标设成当前壁纸;
+# 换图请求拿到锁后要重新核对目标是否仍存在。RLock 允许同一请求内嵌套。
+_WALL_OP_LOCK = threading.RLock()
 
 # ── 🖼 壁纸夹归属扫描 (壁纸管理页) ──
 # 快扫 (文件名/MD5) 秒级; 慢扫 (ORB 特征) 首次要加载整库特征, 上千张要跑几分钟 →
@@ -3629,16 +3635,119 @@ def _wall_existing_payload(items: "list[dict]") -> "list[dict]":
     return out
 
 
-def _wall_targets(names: "list[str]") -> "tuple[list[tuple[str, Path]], list[str]]":
+def _wall_file_id(st) -> str:
+    """文件对象身份: 卷 + 文件索引。``os.replace`` 会换成新对象, 即使保留名字/大小/时间。"""
+    return f"{int(getattr(st, 'st_dev', 0) or 0)}:{int(getattr(st, 'st_ino', 0) or 0)}"
+
+
+def _wall_stable_targets(data: dict) -> "tuple[Path | None, list[tuple[str, Path]], list[str]]":
+    """解析列表页确认时的稳定目标: 目录 + 文件名 + 路径 + 大小/时间/对象/内容。
+
+    ``data`` 必须带 ``wall_dir`` 与 ``targets``; 任一目标失效就整体拒绝, 由前端保留
+    选择并提示具体原因。这样确认清单、实际提交和回执使用的是同一批文件对象。
+    """
+    raw = data.get("targets")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 5000:
+        return None, [], ["请选择壁纸（每次最多 5000 张）"]
+    raw_dir = str(data.get("wall_dir") or "").strip()
+    if not raw_dir:
+        return None, [], ["确认清单缺少壁纸夹，请刷新列表后重试"]
+    try:
+        wall_dir = Path(raw_dir).resolve()
+    except OSError:
+        return None, [], ["确认的壁纸夹路径无效"]
+    cur = _wallpaper_file()
+    cur_dir = candidates_dir(cur)
+    if cur_dir is None:
+        return None, [], ["读不到当前壁纸夹，请刷新列表后重试"]
+    try:
+        if cur_dir.resolve() != wall_dir:
+            return None, [], ["壁纸夹在确认后发生变化，请刷新列表后重试"]
+    except OSError:
+        return None, [], ["壁纸夹路径无法解析，请刷新列表后重试"]
+    img_root = Path(paths.user_data(_config["paths"].get("img_subdir") or "img")).resolve()
+    names = [str(n) for n in (data.get("names") or []) if str(n or "").strip()]
+    out, refused = [], []
+    for item in raw:
+        if not isinstance(item, dict):
+            refused.append("目标清单格式无效")
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            refused.append("目标缺少文件名")
+            continue
+        p = Path(name)
+        if p.is_absolute() or p.drive or len(p.parts) != 1:
+            refused.append(f"{name}：只接受壁纸夹里的文件名")
+            continue
+        try:
+            abs_f = (wall_dir / p).resolve()
+        except Exception:
+            refused.append(f"{name}：路径解析失败")
+            continue
+        if abs_f.parent != wall_dir:
+            refused.append(f"{name}：不在当前壁纸夹内")
+            continue
+        if abs_f == img_root or img_root in abs_f.parents:
+            refused.append(f"{name}：这是图库里的文件，请在图库里删除")
+            continue
+        try:
+            if not abs_f.is_file():
+                refused.append(f"{name}：文件已不在")
+                continue
+            st = abs_f.stat()
+        except OSError:
+            refused.append(f"{name}：文件已读不到")
+            continue
+        try:
+            want_path = Path(str(item.get("path") or "")).resolve()
+        except OSError:
+            want_path = None
+        if want_path != abs_f:
+            refused.append(f"{name}：文件路径已变化")
+            continue
+        try:
+            if int(item.get("size")) != int(st.st_size):
+                refused.append(f"{name}：文件大小已变化")
+                continue
+            if str(int(item.get("mtime_ns"))) != str(int(st.st_mtime_ns)):
+                refused.append(f"{name}：修改时间已变化")
+                continue
+        except (TypeError, ValueError):
+            refused.append(f"{name}：确认身份无效")
+            continue
+        if str(item.get("file_id") or "") != _wall_file_id(st):
+            refused.append(f"{name}：文件对象已变化")
+            continue
+        want_content = str(item.get("content_md5") or "").strip()
+        if want_content:
+            from core.wallpaper_trace import file_md5 as _file_md5
+            if _file_md5(abs_f) != want_content:
+                refused.append(f"{name}：文件内容已变化")
+                continue
+        out.append((name, abs_f))
+    if refused:
+        return wall_dir, out, refused
+    if names and set(names) != {n for n, _ in out}:
+        return wall_dir, out, ["确认清单与实际目标不一致，请刷新列表后重试"]
+    return wall_dir, out, []
+
+
+def _wall_targets(names: "list[str]",
+                  wall_dir: "Path | None" = None) -> "tuple[list[tuple[str, Path]], list[str]]":
     """把勾选的**相对文件名**解析成壁纸夹内的真实文件, 返回 (可删列表, 拒绝理由)。
 
     安全边界 (用户"绝不自动删"的要求):
       ① 只收相对文件名, 解析后必须仍在当前壁纸夹内 —— 挡 ``../`` 与绝对路径;
       ② 落在图库目录里的一律拒绝 (那属于"从图库删", 要走图库软删除);
       ③ 文件已不在 / 读不到壁纸夹 → 拒绝, 由调用方决定整体不执行。
+
+    ``wall_dir``: 调用方已确定权限范围时显式传入 (当前壁纸回收只认配置且有效的壁纸夹);
+    不传才沿用 ``candidates_dir`` 的旧回退口径。
     """
-    cur = _wallpaper_file()
-    wall_dir = candidates_dir(cur)
+    if wall_dir is None:
+        cur = _wallpaper_file()
+        wall_dir = candidates_dir(cur)
     if wall_dir is None:
         return [], ["读不到壁纸夹"]
     wall_dir = wall_dir.resolve()
@@ -10512,6 +10621,19 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         except Exception:
             pass
 
+    def _wall_switch_payload(cur=None) -> dict:
+        """上一张/下一张实际使用的候选目录 (与 _step_wallpaper 同源)。
+
+        配置了有效壁纸夹就用它; 否则回退当前壁纸所在文件夹; 都没有时为空。
+        前端按钮提示和切换结果都按这份口径显示, 不再按当前文件所在目录猜。
+        """
+        d = candidates_dir(cur)
+        configured = wallpaper_dir() is not None
+        if d is None:
+            return {"switch_dir": "", "switch_dir_source": "none"}
+        return {"switch_dir": str(d),
+                "switch_dir_source": "configured" if configured else "current"}
+
     @app.route("/api/wallpaper/current")
     def api_wallpaper_current():
         """现在桌面播的是哪一张 + 它在图库里的来龙去脉 (只读, 不动任何文件)。
@@ -10559,16 +10681,18 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         (2026-09-26 修: 那张壁纸被移出后注册表值不会自己更新, 之前这里一律 400, 表现就是
         点「下一张」也没有响应)。
         """
-        cur = _wallpaper_file()
-        nxt = next_wallpaper(cur, _shuffle_arg())
-        if nxt is None:
-            return jsonify({"status": "error",
-                            "msg": "没找到可换的图（壁纸夹里只有这一张，或还没指定壁纸夹）"}), 400
-        if not apply_wallpaper(nxt):
-            return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
+        with _WALL_OP_LOCK:
+            cur = _wallpaper_file()
+            nxt = next_wallpaper(cur, _shuffle_arg())
+            if nxt is None:
+                return jsonify({"status": "error",
+                                "msg": "没找到可换的图（壁纸夹里只有这一张，或还没指定壁纸夹）"}), 400
+            if not apply_wallpaper(nxt):
+                return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
         _notify_widget()
         return jsonify({"status": "ok", "file": str(nxt), "name": nxt.name,
-                        "info": _wall_info_payload(nxt)})
+                        "info": _wall_info_payload(nxt),
+                        **_wall_switch_payload(nxt)})
 
     @app.route("/api/wallpaper/prev", methods=["POST"])
     def api_wallpaper_prev():
@@ -10577,16 +10701,18 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         与 ``/api/wallpaper/next`` 同一份规则 (``core.wallpaper_trace._step_wallpaper``),
         只是步长取 -1 —— 桌面上小控件的「上一张」键走这里; ``?shuffle=1`` 同 next (随机)。
         """
-        cur = _wallpaper_file()
-        prv = prev_wallpaper(cur, _shuffle_arg())
-        if prv is None:
-            return jsonify({"status": "error",
-                            "msg": "没找到可换的图（壁纸夹里只有这一张，或还没指定壁纸夹）"}), 400
-        if not apply_wallpaper(prv):
-            return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
+        with _WALL_OP_LOCK:
+            cur = _wallpaper_file()
+            prv = prev_wallpaper(cur, _shuffle_arg())
+            if prv is None:
+                return jsonify({"status": "error",
+                                "msg": "没找到可换的图（壁纸夹里只有这一张，或还没指定壁纸夹）"}), 400
+            if not apply_wallpaper(prv):
+                return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
         _notify_widget()
         return jsonify({"status": "ok", "file": str(prv), "name": prv.name,
-                        "info": _wall_info_payload(prv)})
+                        "info": _wall_info_payload(prv),
+                        **_wall_switch_payload(prv)})
 
     @app.route("/api/wallpaper/dupes/check")
     def api_wallpaper_dupes_check():
@@ -10714,8 +10840,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                     return jsonify({"status": "error",
                                     "msg": f"裁剪失败: {type(e).__name__}: {e}"}), 500
 
-        if not apply_wallpaper(p):
-            return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
+        with _WALL_OP_LOCK:
+            if not p.is_file():
+                return jsonify({"status": "error",
+                                "msg": "目标壁纸已不存在，请重新选择"}), 409
+            if not apply_wallpaper(p):
+                return jsonify({"status": "error", "msg": "系统没接受这次换壁纸"}), 500
         # 刚设的这张立刻进归属索引 (不必等整夹重扫): 同一作品再设一次时能马上提示重复。
         # 只在文件确实落在壁纸夹里时登记 —— 直接指向图库原图的不算壁纸夹副本。
         try:
@@ -10739,6 +10869,11 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
 
     @app.route("/api/wallpaper/use", methods=["POST"])
     def api_wallpaper_use():
+        # 与回收共用保护: 等到锁后再重新核对目标是否仍可用, 避免设置已回收的文件
+        with _WALL_OP_LOCK:
+            return _wallpaper_use_body()
+
+    def _wallpaper_use_body():
         """确认选用壁纸夹中的已有版本；不生成文件、不改变原图或归属。"""
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
@@ -10746,10 +10881,20 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         name = body.get("name")
         if not isinstance(name, str) or not name.strip() or len(Path(name).parts) != 1:
             return jsonify({"status": "error", "msg": "请选择壁纸夹中的图片文件"}), 400
-        targets, refused = _wall_targets([name])
-        if refused or not targets:
-            return jsonify({"status": "error", "msg": "该壁纸已不存在或不在壁纸夹中"}), 400
-        _, file = targets[0]
+        if body.get("targets"):
+            _wd, stable, invalid = _wall_stable_targets({**body, "names": [name]})
+            if invalid:
+                return jsonify({"status": "error", "invalid": invalid,
+                                "msg": "目标已变化，请刷新列表后重试："
+                                       + "；".join(invalid[:5])}), 409
+            if len(stable) != 1:
+                return jsonify({"status": "error", "msg": "请选择一张壁纸"}), 400
+            _, file = stable[0]
+        else:
+            targets, refused = _wall_targets([name])
+            if refused or not targets:
+                return jsonify({"status": "error", "msg": "该壁纸已不存在或不在壁纸夹中"}), 400
+            _, file = targets[0]
         from core.wallpaper_trace import WALL_EXTS
         if file.suffix.lower() not in WALL_EXTS:
             return jsonify({"status": "error", "msg": "该文件不是支持的壁纸图片"}), 400
@@ -10882,42 +11027,260 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         except Exception as e:
             return jsonify({"status": "error", "msg": str(e)}), 500
 
-    @app.route("/api/wallpaper/recycle", methods=["POST"])
-    def api_wallpaper_recycle():
-        """把当前这张壁纸送进 **Windows 电脑回收站** (可还原)。
+    @app.route("/api/wallpaper/recycle/prepare", methods=["POST"])
+    def api_wallpaper_recycle_prepare():
+        """签发当前壁纸的回收确认身份 (只读, 不换图、不回收)。
 
-        只动壁纸夹里这**一个**文件: 图库、数据库改都不改 —— 用户嫌这张当壁纸不好看,
-        删壁纸不该连带把库里的收藏也删掉。文件本身就在图库内时**拒绝执行**
-        (那属于"从图库删", 走图库的软删除流程, 才有记录和恢复)。
-
-        **删之前先把桌面切到下一张**: 只删图片文件并不会换掉当前桌面壁纸。原因: 桌面显示的是**已经加载进内存的位图**,
-        源文件没了它照样挂着不动 —— 只有 ``SPI_SETDESKWALLPAPER`` 指到另一个文件才会真的换。
-        所以顺序必须是「先 apply 下一张, 再把旧文件送回收站」; 壁纸夹里只剩这一张时切不了,
-        那就只删 (桌面会继续显示这张, 直到用户自己换)。
+        网页/小控件先拿这份身份再弹确认; 身份包含配置目录、完整路径、纳秒时间、
+        大小、文件对象 ID 和内容 MD5。用户看到的卡片如果已被换掉, 这里就会 409,
+        不会拿旧卡片去确认另一个文件。
         """
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            data = {}
         f = _wallpaper_file()
         if f is None:
             return jsonify({"status": "error", "msg": "读不到当前壁纸路径"}), 400
+        try:
+            f = Path(f).resolve()
+        except OSError:
+            pass
         img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
         if (f == img_root) or (img_root in f.parents):
             return jsonify({"status": "error",
                             "msg": "这张壁纸就是图库里的文件，请在图库里删除（会进应用内回收站）"}), 400
+        wall_dir, dir_state = wallpaper_recycle_dir()
+        if wall_dir is None:
+            reason = {"unset": "还没设置壁纸夹，只能查看",
+                      "invalid": "配置的壁纸夹不可用，只能查看",
+                      "unreadable": "读不出壁纸夹配置，只能查看"}.get(
+                          dir_state, "读不到壁纸夹，只能查看这张壁纸")
+            return jsonify({"status": "error", "msg": reason,
+                            "wall_dir_state": dir_state}), 400
+        if f.parent != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": f"当前壁纸在壁纸夹外，只能查看（壁纸夹：{wall_dir}）",
+                            "wall_dir_state": "outside"}), 400
+        try:
+            st = f.stat()
+        except OSError:
+            return jsonify({"status": "error", "msg": "当前壁纸文件已读不到"}), 400
+        # 卡片上的旧身份和新当前文件不一致 → 先让用户刷新, 不签发新确认
+        try:
+            expect_path = str(data.get("path") or "").strip()
+            expect_file_id = str(data.get("file_id") or "").strip()
+            if expect_path and Path(expect_path).resolve() != f:
+                raise ValueError("path")
+            if expect_file_id and expect_file_id != _wall_file_id(st):
+                raise ValueError("file_id")
+            if data.get("mtime_ns") not in (None, "") \
+                    and str(int(data.get("mtime_ns"))) != str(int(st.st_mtime_ns)):
+                raise ValueError("mtime_ns")
+            if data.get("size") not in (None, "") \
+                    and str(int(data.get("size"))) != str(int(st.st_size)):
+                raise ValueError("size")
+        except (OSError, TypeError, ValueError):
+            return jsonify({"status": "error", "stale": True,
+                            "msg": "当前壁纸已变化，请刷新后再确认"}), 409
+        from core.wallpaper_trace import file_md5 as _file_md5
+        content_md5 = _file_md5(f)
+        if not content_md5:
+            return jsonify({"status": "error", "msg": "读不到当前壁纸内容"}), 500
+        return jsonify({"status": "ok", "identity": {
+            "name": f.name, "path": str(f), "wall_dir": str(wall_dir),
+            "mtime_ns": str(int(st.st_mtime_ns)), "size": int(st.st_size),
+            "file_id": _wall_file_id(st), "content_md5": content_md5,
+        }})
+
+    @app.route("/api/wallpaper/recycle", methods=["POST"])
+    def api_wallpaper_recycle():
+        # 与设为壁纸共用保护: 回收从身份复核到系统回收完成前, 换图入口必须等待
+        with _WALL_OP_LOCK:
+            return _wallpaper_recycle_body()
+
+    def _wallpaper_recycle_body():
+        """把当前这张壁纸送进 **Windows 电脑回收站** (可还原)。
+
+        只动壁纸夹里这**一个**文件: 图库、数据库改都不改 —— 用户嫌这张当壁纸不好看,
+        删壁纸不该连带把库里的收藏也删掉。
+
+        安全顺序 (2026-11-29 P0-1, 以服务端为准):
+          ① 当前文件在图库内或不在配置的壁纸夹内时只允许查看, 一律不回收;
+          ② 必须先**成功切换到壁纸夹里的另一张**, 再把用户确认时的那份原文件送回收站;
+          ③ 无候选、切换失败、确认期间当前文件变化 → 返回可读原因, 回收调用 0;
+          ④ 切换后按确认身份重新核对原文件, 再走与列表回收相同的边界检查。
+        只删图片文件并不会换掉当前桌面壁纸: 桌面显示的是已经加载进内存的位图, 源文件没了
+        它照样挂着不动 —— 只有 ``SPI_SETDESKWALLPAPER`` 指到另一个文件才会真的换。
+        """
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            data = {}
+        f = _wallpaper_file()
+        if f is None:
+            return jsonify({"status": "error", "msg": "读不到当前壁纸路径"}), 400
+        try:
+            f = Path(f).resolve()
+        except OSError:
+            pass
+        img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
+        if (f == img_root) or (img_root in f.parents):
+            return jsonify({"status": "error",
+                            "msg": "这张壁纸就是图库里的文件，请在图库里删除（会进应用内回收站）"}), 400
+        # 删除动作的权限范围只取「明确配置且当前有效」的壁纸夹; 没设置/失效只查看。
+        wall_dir, dir_state = wallpaper_recycle_dir()
+        if wall_dir is None:
+            reason = {"unset": "还没设置壁纸夹，只能查看",
+                      "invalid": "配置的壁纸夹不可用，只能查看",
+                      "unreadable": "读不出壁纸夹配置，只能查看"}.get(
+                          dir_state, "读不到壁纸夹，只能查看这张壁纸")
+            return jsonify({"status": "error", "msg": reason, "wall_dir_state": dir_state}), 400
+        if f.parent != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": f"当前壁纸在壁纸夹外，只能查看（壁纸夹：{wall_dir}）",
+                            "wall_dir_state": "outside"}), 400
+        try:
+            st = f.stat()
+        except OSError:
+            return jsonify({"status": "error", "msg": "当前壁纸文件已读不到"}), 400
+        # mtime_ns 是纳秒大整数: 统一按字符串比较, 避免浏览器 JSON 精度丢失。
+        ident = {"mtime_ns": str(int(st.st_mtime_ns)), "size": str(int(st.st_size)),
+                 "file_id": _wall_file_id(st)}
+        # 确认必须绑定**实际目录 + 完整文件对象 + 内容版本**; 空身份不再回退到请求时刻的
+        # 当前壁纸, 否则 A 夹的确认会在切到 B 夹后误删 B 的同名文件 (2026-11-29 P0-1)。
+        need = (("name", "文件名"), ("path", "完整路径"), ("wall_dir", "壁纸夹"),
+                ("mtime_ns", "修改时间"), ("size", "文件大小"),
+                ("file_id", "文件身份"), ("content_md5", "内容版本"))
+        missing = [label for key, label in need if data.get(key) in (None, "")]
+        if missing:
+            return jsonify({"status": "error", "stale": True,
+                            "msg": "确认信息缺少" + "、".join(missing)
+                                   + "，请刷新当前壁纸后再操作"}), 409
+        want_name = str(data.get("name") or "").strip()
+        if want_name != f.name:
+            return jsonify({"status": "error",
+                            "msg": f"当前桌面壁纸已变化（现在是 {f.name}），请刷新后再操作"}), 409
+        try:
+            want_path = Path(str(data.get("path") or "")).resolve()
+        except OSError:
+            want_path = None
+        if want_path != f:
+            return jsonify({"status": "error",
+                            "msg": "确认的壁纸文件已变化，请刷新后再操作（未回收任何文件）"}), 409
+        try:
+            want_wall_dir = Path(str(data.get("wall_dir") or "")).resolve()
+        except OSError:
+            want_wall_dir = None
+        if want_wall_dir != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": "确认的壁纸夹已变化，请刷新后再操作（未换图、未回收）"}), 409
+        for key, label in (("mtime_ns", "修改时间"), ("size", "文件大小")):
+            try:
+                want = str(int(data.get(key)))
+            except (TypeError, ValueError):
+                return jsonify({"status": "error",
+                                "msg": f"确认信息里的{label}无效，请刷新后再操作"}), 400
+            if want != ident[key]:
+                return jsonify({"status": "error",
+                                "msg": "当前壁纸在确认后发生变化，请刷新后再操作（未回收任何文件）"}), 409
+        if str(data.get("file_id") or "") != ident["file_id"]:
+            return jsonify({"status": "error",
+                            "msg": "当前壁纸文件对象已变化，请刷新后再确认（未换图、未回收）"}), 409
+        from core.wallpaper_trace import file_md5 as _file_md5
+        want_content = str(data.get("content_md5") or "")
+        if not want_content or _file_md5(f) != want_content:
+            return jsonify({"status": "error",
+                            "msg": "当前壁纸内容已变化，请刷新后再确认（未换图、未回收）"}), 409
+        # 单次请求内也可能被换图/换目录: 真正切换前一瞬再核对当前桌面与配置目录
+        try:
+            cur_now = _wallpaper_file()
+        except Exception:
+            cur_now = None
+        if cur_now is None:
+            return jsonify({"status": "error",
+                            "msg": "读不到当前桌面壁纸状态，未换图、未回收"}), 409
+        try:
+            cur_now = Path(cur_now).resolve()
+        except OSError:
+            return jsonify({"status": "error",
+                            "msg": "当前桌面壁纸路径无法解析，未换图、未回收"}), 409
+        if cur_now != f:
+            return jsonify({"status": "error",
+                            "msg": "当前桌面壁纸在确认后发生变化，未换图、未回收"}), 409
+        wall_dir_now, state_now = wallpaper_recycle_dir()
+        if wall_dir_now is None or wall_dir_now != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": "壁纸夹配置在确认后发生变化，未换图、未回收",
+                            "wall_dir_state": state_now}), 409
         nxt = next_wallpaper(f)
-        switched = bool(nxt is not None and apply_wallpaper(nxt))
-        n, bad = _recycle_files([str(f)])
+        if nxt is None:
+            return jsonify({"status": "error",
+                            "msg": "壁纸夹里没有另一张可切换的壁纸，本次未回收任何文件"}), 409
+        try:
+            nxt = Path(nxt).resolve()
+        except OSError:
+            nxt = Path(nxt)
+        if nxt == f or nxt.parent != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": "没有找到壁纸夹内的另一张壁纸，本次未回收任何文件"}), 409
+        try:
+            switched = bool(apply_wallpaper(nxt))
+        except Exception:
+            switched = False
+        if not switched:
+            return jsonify({"status": "error",
+                            "msg": "切换到下一张失败，本次未回收任何文件"}), 500
+        # 切换期间原文件可能被同名替换或删掉: 只回收确认时那一份身份
+        try:
+            st2 = f.stat()
+        except OSError:
+            st2 = None
+        if (st2 is None or str(int(st2.st_mtime_ns)) != ident["mtime_ns"]
+                or str(int(st2.st_size)) != ident["size"]
+                or _wall_file_id(st2) != ident["file_id"]
+                or _file_md5(f) != want_content):
+            return jsonify({"status": "error",
+                            "msg": "原壁纸在切换期间发生变化，未回收任何文件"}), 409
+        # 确认后配置目录也可能失效: 回收临界点再取一次, 失效就不再退回当前目录
+        wall_dir2, dir_state2 = wallpaper_recycle_dir()
+        if wall_dir2 is None or wall_dir2 != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": "壁纸夹配置在确认后发生变化，未回收任何文件",
+                            "wall_dir_state": dir_state2}), 409
+        # 与列表回收同一套边界: 只接受壁纸夹内的相对文件名, 图库内/夹外一律拒绝
+        targets, refused = _wall_targets([f.name], wall_dir=wall_dir)
+        if not targets:
+            return jsonify({"status": "error",
+                            "msg": "没有可回收的原文件：" + "；".join(refused[:3])}), 400
+        target_name, target = targets[0]
+        try:
+            same_target = target.resolve() == f
+        except OSError:
+            same_target = False
+        if not same_target:
+            return jsonify({"status": "error",
+                            "msg": "原壁纸路径在确认后发生变化，未回收任何文件"}), 409
+        n, bad = _recycle_files([str(target)])
         if n <= 0:
             return jsonify({"status": "error",
-                            "msg": "没能送进回收站" + (f"：{bad[0]}" if bad else "")}), 500
+                            "msg": f"桌面已切换到 {nxt.name}，但原壁纸没能送进回收站"
+                                   + (f"：{bad[0]}" if bad else "")}), 500
+        try:
+            with _db() as db:
+                with db.conn:
+                    db.conn.executemany("DELETE FROM wallpaper_files WHERE file_name=?",
+                                        [(target_name,)])
+        except Exception:
+            pass
         try:
             audit_log.record("delete", "移出壁纸",
-                             f"把壁纸 {f.name} 送进电脑回收站（可还原）"
-                             + (f"，桌面已切到 {nxt.name}" if switched else ""))
+                             f"把壁纸 {f.name} 送进电脑回收站（可还原）；桌面已切到 {nxt.name}")
         except Exception:
             pass
         _notify_widget()
         return jsonify({"status": "ok", "file": str(f), "recycled": n,
-                        "switched": switched, "next": str(nxt) if switched else "",
-                        "info": _wall_info_payload(nxt) if switched else None})
+                        "switched": True, "next": str(nxt),
+                        "dest": "windows_recycle_bin", "folder": str(wall_dir),
+                        "info": _wall_info_payload(nxt)})
 
     # ---------------- 🧹 壁纸副本清理 (「省空间」) ----------------
     @app.route("/api/wallpaper/dupes")
@@ -10940,6 +11303,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         cur = _wallpaper_file()
         if cur is None:
             return jsonify({"status": "error", "msg": "读不到当前壁纸路径"}), 400
+        scan_id = uuid.uuid4().hex
         with _WALL_DUPES_LOCK:
             if _WALL_DUPES["status"] == "scanning":
                 return jsonify({"status": "ok", "already": True,
@@ -10947,7 +11311,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             _WALL_DUPES.update({"status": "scanning",
                                 "stage": "核对壁纸夹与图库索引",
                                 "done": 0, "total": 0, "current": "",
-                                "error": "", "result": None})
+                                "error": "", "scan_id": scan_id, "result": None})
             started = dict(_WALL_DUPES)
         wall_dir = candidates_dir(cur)      # 用户指定的壁纸夹优先, 没配才是当前壁纸所在文件夹
 
@@ -10969,10 +11333,11 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                     _WALL_DUPES.update({"status": "error", "stage": "",
                                         "error": str(e), "current": ""})
                 return
+            res["scan_id"] = scan_id
             with _WALL_DUPES_LOCK:
                 _WALL_DUPES.update({"status": "done", "stage": "",
                                     "at": time.time(), "current": "",
-                                    "result": res})
+                                    "scan_id": scan_id, "result": res})
 
         try:
             threading.Thread(target=_task, daemon=True, name="wall-dupes").start()
@@ -10988,52 +11353,271 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
 
     @app.route("/api/wallpaper/dupes/recycle", methods=["POST"])
     def api_wallpaper_dupes_recycle():
-        """把勾选的副本送进 **Windows 电脑回收站** (可还原)。
+        # 与设为壁纸共用保护: 回收进入系统操作后, 换图入口不能把目标设成当前壁纸
+        with _WALL_OP_LOCK:
+            return _wallpaper_dupes_recycle_body()
 
-        安全边界 (用户"绝不自动删"的要求就落在这三条上):
-          ① 只接受**相对文件名**, 解析后必须仍落在当前壁纸夹内 —— 挡 `../` 与绝对路径;
-          ② 落在图库目录里的一律拒绝 (那属于"从图库删", 走图库的软删除才有记录);
-          ③ 一条都没通过就整体不执行, 绝不"部分成功"。
+    def _wallpaper_dupes_recycle_body():
+        """把扫描确认过的副本送进 **Windows 电脑回收站** (可还原)。
+
+        扫描只产生候选; 真正回收前逐项复核 (2026-11-29 P0-2):
+          ① 扫描目录仍等于当前壁纸夹, 换过目录就整体拒绝;
+          ② 只接受**本次扫描结果里的相对文件名**, 解析后仍落在当前壁纸夹内;
+          ③ 文件大小和内容 MD5 必须仍与扫描记录一致 (防同名替换);
+          ④ 对应的保留原图必须仍存在; 当前桌面壁纸一律拒绝;
+          ⑤ 未通过项逐项说明, 只回收通过项 (允许部分成功)。
         """
         data = request.get_json(silent=True) or {}
-        names = [str(n) for n in (data.get("names") or []) if str(n or "").strip()]
+        names = list(dict.fromkeys(
+            str(n) for n in (data.get("names") or []) if str(n or "").strip()))
         if not names:
             return jsonify({"status": "error", "msg": "没有勾选任何一项"}), 400
-        targets, refused = _wall_targets(names)
+        # 确认必须绑定具体扫描批次与**本次显示**的候选身份 (2026-11-29 P0-2):
+        # 只发文件名时, 另一轮扫描产生的同名新条目会被旧确认误处理。
+        scan_id = str(data.get("scan_id") or "").strip()
+        if not scan_id:
+            return jsonify({"status": "error", "stale": True,
+                            "msg": "确认已过期，请重新扫描并核对候选"}), 409
+        req_items = {}
+        for raw in (data.get("items") or []):
+            if isinstance(raw, dict):
+                nm = str(raw.get("name") or "").strip()
+                if nm:
+                    req_items[nm] = raw
+        if not req_items:
+            return jsonify({"status": "error", "stale": True,
+                            "msg": "确认信息缺少候选身份，请重新核对"}), 409
+        with _WALL_DUPES_LOCK:
+            snap = dict(_WALL_DUPES)
+        if snap.get("status") == "scanning":
+            return jsonify({"status": "error",
+                            "msg": "副本扫描进行中，请结束后再清理"}), 409
+        res = snap.get("result")
+        if not isinstance(res, dict) or not res.get("items"):
+            return jsonify({"status": "error",
+                            "msg": "还没有可清理的扫描结果，请先扫描副本"}), 400
+        if str(snap.get("scan_id") or res.get("scan_id") or "") != scan_id:
+            return jsonify({"status": "error", "stale": True,
+                            "msg": "扫描结果已更新，请重新核对候选后再清理"}), 409
+        cur = _wallpaper_file()
+        if cur is None:
+            return jsonify({"status": "error",
+                            "msg": "读不到当前桌面壁纸状态，无法确认保护，未回收任何文件"}), 409
+        try:
+            current = Path(cur).resolve()
+        except OSError:
+            return jsonify({"status": "error",
+                            "msg": "当前桌面壁纸路径无法解析，无法确认保护，未回收任何文件"}), 409
+        wall_dir = candidates_dir(cur)
+        if wall_dir is None:
+            return jsonify({"status": "error", "msg": "读不到壁纸夹，不能清理副本"}), 400
+        wall_dir = wall_dir.resolve()
+        try:
+            scan_dir = Path(str(res.get("dir") or "")).resolve()
+        except OSError:
+            scan_dir = None
+        if not scan_dir or scan_dir != wall_dir:
+            return jsonify({"status": "error",
+                            "msg": "壁纸夹在扫描后发生变化，请重新扫描副本"}), 409
+        img_root = Path(paths.user_data(_config["paths"].get("img_subdir") or "img")).resolve()
+        by_name = {}
+        for it in res.get("items") or []:
+            nm = str(it.get("name") or "")
+            if nm:
+                by_name[nm] = it
+        from core.wallpaper_trace import file_md5 as _file_md5
+        targets, refused, refused_names = [], [], []
+
+        def _deny(name: str, reason: str) -> None:
+            refused.append(f"{name}：{reason}")
+            refused_names.append(name)
+
+        for n in names:
+            req = req_items.get(n)
+            if req is None:
+                _deny(n, "确认信息缺少该候选身份，请重新核对")
+                continue
+            it = by_name.get(n)
+            if it is None:
+                _deny(n, "不在本次扫描结果里，请重新扫描")
+                continue
+            # 用户确认的是界面上那一份候选; 扫描条目的身份变了就不再处理
+            try:
+                req_size = int(req.get("size"))
+            except (TypeError, ValueError):
+                req_size = -1
+            if (req_size != int(it.get("size") or 0)
+                    or str(req.get("md5") or "") != str(it.get("md5") or "")):
+                _deny(n, "候选身份与当前扫描不一致，请重新核对")
+                continue
+            p = Path(n)
+            if p.is_absolute() or p.drive or len(p.parts) != 1:
+                _deny(n, "只接受壁纸夹里的文件名")
+                continue
+            try:
+                abs_f = (wall_dir / p).resolve()
+            except Exception:
+                _deny(n, "路径解析失败")
+                continue
+            if abs_f.parent != wall_dir:
+                _deny(n, "不在当前壁纸夹内")
+                continue
+            if abs_f == img_root or img_root in abs_f.parents:
+                _deny(n, "这是图库里的文件，请在图库里删除")
+                continue
+            if abs_f == current:
+                _deny(n, "是当前桌面壁纸，请先切换后再清理")
+                continue
+            try:
+                if not abs_f.is_file():
+                    _deny(n, "文件已不在")
+                    continue
+                size_now = int(abs_f.stat().st_size)
+            except OSError:
+                _deny(n, "文件已读不到")
+                continue
+            want_size = int(it.get("size") or 0)
+            want_md5 = str(it.get("md5") or "")
+            if want_size and size_now != want_size:
+                _deny(n, "扫描后文件大小已变化")
+                continue
+            if not want_md5:
+                _deny(n, "扫描记录缺少指纹，无法复核")
+                continue
+            if _file_md5(abs_f) != want_md5:
+                _deny(n, "扫描后文件内容已变化")
+                continue
+            rel = str(it.get("rel") or "").replace("\\", "/")
+            if not rel:
+                _deny(n, "扫描记录缺少保留的图库原图")
+                continue
+            try:
+                orig = (img_root / rel).resolve()
+            except OSError:
+                orig = None
+            if orig is None or not orig.is_file():
+                _deny(n, "对应的图库原图已不在，未回收")
+                continue
+            try:
+                orig_size = int(orig.stat().st_size)
+            except OSError:
+                _deny(n, "对应的图库原图已读不到，未回收")
+                continue
+            if orig_size != want_size or _file_md5(orig) != want_md5:
+                _deny(n, "对应的图库原图已变化，未回收")
+                continue
+            # 候选与保留原图作为同一条记录进入最终保护与实际提交
+            targets.append((n, abs_f, it, size_now, orig, orig_size))
         if not targets:
             return jsonify({"status": "error",
-                            "msg": "没有一项可以删：" + "；".join(refused[:5])}), 400
-        pre = {}
-        for n, p in targets:
+                            "msg": "没有一项可以清理：" + "；".join(refused[:5]),
+                            "refused": refused, "refused_names": refused_names}), 400
+        # 执行临界点再核对一次当前桌面与候选身份: 计算指纹期间可能刚好把某个候选
+        # 设成桌面壁纸, 或在验证通过后被同名替换。读不到当前状态时整体不回收。
+        try:
+            cur2 = _wallpaper_file()
+        except Exception:
+            cur2 = None
+        if cur2 is None:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "读不到当前桌面壁纸状态，无法确认保护，未回收任何文件"}), 409
+        try:
+            current2 = Path(cur2).resolve()
+        except OSError:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "当前桌面壁纸路径无法解析，无法确认保护，未回收任何文件"}), 409
+        final_targets = []
+        for n, abs_f, it, size_now, orig, orig_size in targets:
+            if abs_f == current2:
+                _deny(n, "复核期间成为当前桌面壁纸，已跳过")
+                continue
             try:
-                pre[n] = p.stat().st_size
+                if not abs_f.is_file():
+                    _deny(n, "复核期间文件已不在，已跳过")
+                    continue
+                if int(abs_f.stat().st_size) != int(it.get("size") or 0):
+                    _deny(n, "复核期间文件大小已变化，已跳过")
+                    continue
             except OSError:
-                pre[n] = 0
-        n_ok, bad = _recycle_files([str(p) for _n, p in targets])
+                _deny(n, "复核期间文件已读不到，已跳过")
+                continue
+            if _file_md5(abs_f) != str(it.get("md5") or ""):
+                _deny(n, "复核期间文件内容已变化，已跳过")
+                continue
+            # 保留原图也必须仍是已核验的同一版本, 不能用「还在」代替
+            try:
+                if not orig.is_file():
+                    _deny(n, "复核期间图库原图已不在，已跳过")
+                    continue
+                if int(orig.stat().st_size) != orig_size:
+                    _deny(n, "复核期间图库原图大小已变化，已跳过")
+                    continue
+            except OSError:
+                _deny(n, "复核期间图库原图已读不到，已跳过")
+                continue
+            if _file_md5(orig) != str(it.get("md5") or ""):
+                _deny(n, "复核期间图库原图内容已变化，已跳过")
+                continue
+            final_targets.append((n, abs_f, it, size_now, orig, orig_size))
+        if not final_targets:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "没有一项可以清理：" + "；".join(refused[:5])}), 409
+        # 完成所有耗时校验后、真正提交回收前再读一次当前壁纸:
+        # 最后一轮 MD5 期间可能刚好把某个候选切成桌面壁纸。
+        try:
+            cur3 = _wallpaper_file()
+        except Exception:
+            cur3 = None
+        if cur3 is None:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "读不到当前桌面壁纸状态，无法确认保护，未回收任何文件"}), 409
+        try:
+            current3 = Path(cur3).resolve()
+        except OSError:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "当前桌面壁纸路径无法解析，无法确认保护，未回收任何文件"}), 409
+        dispatch_targets = []
+        for rec in final_targets:
+            if rec[1] == current3:
+                _deny(rec[0], "最终提交前成为当前桌面壁纸，已跳过")
+                continue
+            dispatch_targets.append(rec)
+        if not dispatch_targets:
+            return jsonify({"status": "error", "refused": refused,
+                            "refused_names": refused_names,
+                            "msg": "没有一项可以清理：" + "；".join(refused[:5])}), 409
+        targets = dispatch_targets
+        n_ok, bad = _recycle_files([str(r[1]) for r in targets])
         bad_set = set(bad)
-        gone = {n for n, p in targets if str(p) not in bad_set}
-        freed = sum(pre.get(n, 0) for n in gone)
-        # 扫描结果里把已删的那几条摘掉, 面板不用重扫也能对上号
-        removed_items = []
+        gone = [(r[0], r[2], r[3]) for r in targets if str(r[1]) not in bad_set]
+        freed = sum(sz for _n, _it, sz in gone)
+        gone_names = {n for n, _it, _sz in gone}
+        # 只更新本次实际处理的那一轮扫描; 期间完成了新一轮就让它保持原样
         with _WALL_DUPES_LOCK:
-            res = _WALL_DUPES.get("result")
-            if isinstance(res, dict) and res.get("items"):
-                removed_items = [it for it in res["items"] if it.get("name") in gone]
-                keep = [it for it in res["items"] if it.get("name") not in gone]
-                res["bytes"] = sum(int(it.get("size") or 0) for it in keep)
-                res["count"] = len(keep)
-                res["items"] = keep
+            res_now = _WALL_DUPES.get("result")
+            if (res_now is res
+                    and str(_WALL_DUPES.get("scan_id") or "") == scan_id
+                    and isinstance(res_now, dict) and res_now.get("items")):
+                keep = [it for it in res_now["items"] if it.get("name") not in gone_names]
+                res_now["bytes"] = sum(int(it.get("size") or 0) for it in keep)
+                res_now["count"] = len(keep)
+                res_now["items"] = keep
         # 删掉的是「与图库字节一致的副本」→ 图库原图仍在, 作为壁纸库条目补登记
         # (backfilled=1: 只参与壁纸库统计, 不进「最近设置」)。
         try:
-            img_root = Path(paths.user_data(_config["paths"].get("img_subdir") or "img"))
+            img_root_db = Path(paths.user_data(_config["paths"].get("img_subdir") or "img"))
             with _db() as _db3:
-                for it in removed_items:
+                for _n, it, _sz in gone:
                     aid = str(it.get("artwork_id") or "")
                     rel = str(it.get("rel") or "").replace("\\", "/")
                     if not aid or not rel:
                         continue
-                    fp = img_root / rel
+                    fp = img_root_db / rel
                     try:
                         if not fp.is_file():
                             continue
@@ -11049,8 +11633,10 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                              f"（可还原）；释放 {freed / 1048576:.1f} MB")
         except Exception:
             pass
+        failed_names = [r[0] for r in targets if str(r[1]) in bad_set]
         return jsonify({"status": "ok", "recycled": n_ok, "freed": freed,
-                        "refused": refused, "failed": bad})
+                        "refused": refused, "refused_names": refused_names,
+                        "failed": bad, "failed_names": failed_names})
 
     # ---------------- 🖼 壁纸管理: 归属索引 / 扫描 / 回收 (2026-11-16) ----------------
     def _wall_library_items(wall_dir: "Path | None") -> "tuple[list, int]":
@@ -11206,12 +11792,21 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         items = []
         for r in rows:
             name = str(r.get("file_name") or "")
-            if Path(str(r.get("dir") or "")).resolve() != d.resolve() or not (d / name).is_file():
+            fp = d / name
+            if Path(str(r.get("dir") or "")).resolve() != d.resolve() or not fp.is_file():
+                continue
+            try:
+                st = fp.stat()
+            except OSError:
                 continue
             kind = str(r.get("match_kind") or "")
             r18 = r.get("is_r18")
             items.append({
                 "name": name,
+                "dir": str(d),
+                "path": str(fp),
+                "mtime_ns": str(int(st.st_mtime_ns)),
+                "file_id": _wall_file_id(st),
                 "size": int(r.get("size") or 0),
                 "md5": str(r.get("md5") or ""),
                 "width": int(r.get("width") or 0),
@@ -11308,28 +11903,30 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
     @app.route("/api/wallpaper/files/recycle", methods=["POST"])
     @wall_admin_exclusive
     def api_wallpaper_files_recycle():
+        # 与换图共用保护: 确认后到实际回收完成前, 目标不能被设为当前壁纸
+        with _WALL_OP_LOCK:
+            return _wallpaper_files_recycle_body()
+
+    def _wallpaper_files_recycle_body():
         """把勾选的壁纸文件送进 **Windows 回收站** (可还原), 并清掉索引记录。
 
         只动壁纸夹里勾中的那几个文件; 图库与图库数据库一律不碰。
+        确认清单、实际提交与回执使用同一批稳定目标 (目录/路径/大小/时间/对象/内容)。
         """
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict):
             return jsonify({"status": "error", "msg": "请求必须为 JSON 对象"}), 400
-        raw_names = data.get('names')
-        if not isinstance(raw_names, list) or len(raw_names) > 5000 or any(not isinstance(n, str) for n in raw_names):
-            return jsonify({"status": "error", "msg": "请选择壁纸文件列表"}), 400
-        names = list(dict.fromkeys(n for n in raw_names if n.strip()))
-        if not names:
-            return jsonify({"status": "error", "msg": "没有勾选任何一项"}), 400
-        targets, refused = _wall_targets(names)
         if _WALL_FILES.get('status') == 'scanning':
             return jsonify({"status": "error", "msg": "归属扫描进行中，请结束后再删除"}), 409
+        wall_dir, targets, invalid = _wall_stable_targets(data)
+        if invalid:
+            return jsonify({"status": "error", "invalid": invalid,
+                            "msg": "目标已变化，请刷新列表后重试：" + "；".join(invalid[:5])}), 409
+        if not targets:
+            return jsonify({"status": "error", "msg": "没有勾选任何一项"}), 400
         current = _wallpaper_file()
         if current and any(p.resolve() == Path(current).resolve() for _, p in targets):
             return jsonify({"status": "error", "msg": "包含当前桌面壁纸，请先切换桌面壁纸再删除"}), 400
-        if not targets:
-            return jsonify({"status": "error",
-                            "msg": "没有一项可以删：" + "；".join(refused[:5])}), 400
         pre = {}
         for n, p in targets:
             try:
@@ -11356,7 +11953,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         _notify_widget()
         return jsonify({"status": "ok", "recycled": n_ok,
                         "freed": sum(pre.get(n, 0) for n in gone),
-                        "refused": refused, "failed": bad})
+                        "dir": str(wall_dir or ""),
+                        "targets": gone,
+                        "refused": [], "failed": bad})
 
     # ---------------- 🖼 壁纸库 (从图库生成, 2026-09-27) ----------------
     @app.route("/api/wallpaper/lib")

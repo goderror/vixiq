@@ -93,6 +93,20 @@ def wallpaper_folder_images(folder: Path) -> "list[Path]":
     return [folder / n for n in names]
 
 
+def _wallpaper_dir_config() -> "tuple[str, str]":
+    """读 ``paths.wallpaper_dir`` 原始配置, 返回 ``(路径, 状态)``。
+
+    状态: ``ok`` 有配置; ``unset`` 没设置; ``unreadable`` 配置读不出来。
+    不在这里判断目录是否存在 —— 挑图允许回退, 回收不允许。
+    """
+    try:
+        from utils.config import load_config
+        raw = str((load_config().get("paths") or {}).get("wallpaper_dir") or "").strip()
+    except Exception:
+        return "", "unreadable"
+    return (raw, "ok") if raw else ("", "unset")
+
+
 def wallpaper_dir() -> "Path | None":
     """**配置指定的壁纸夹** (``paths.wallpaper_dir``) —— 没配 / 配的目录读不到 → None。
 
@@ -100,18 +114,39 @@ def wallpaper_dir() -> "Path | None":
     没有任何地方能看到/改到它 —— 于是「上一张/下一张/幻灯片」只能猜「当前这张所在的文件夹」。
     用户想在应用里指定一个夹子时就该听他的, 而不是继续猜。
     """
-    try:
-        from utils.config import load_config
-        raw = str((load_config().get("paths") or {}).get("wallpaper_dir") or "").strip()
-    except Exception:
-        return None
-    if not raw:
+    raw, state = _wallpaper_dir_config()
+    if state != "ok":
         return None
     try:
         p = Path(raw)
     except Exception:
         return None
-    return p if p.is_dir() else None
+    try:
+        return p if p.is_dir() else None
+    except OSError:
+        return None
+
+
+def wallpaper_recycle_dir() -> "tuple[Path | None, str]":
+    """**回收专用**的有效壁纸夹: 只有明确配置且当前可读时才返回。
+
+    与 :func:`candidates_dir` 的区别: 挑上一张/下一张可以在没配置时回退到当前壁纸
+    所在文件夹; 但「移出壁纸」是删除动作, 权限范围只能取用户明确配置且有效的目录。
+    没设置、配置读不出、目录不存在都返回 ``(None, 状态)``, 调用方只允许查看。
+    """
+    raw, state = _wallpaper_dir_config()
+    if state != "ok":
+        return None, state
+    try:
+        p = Path(raw)
+    except Exception:
+        return None, "invalid"
+    try:
+        if not p.is_dir():
+            return None, "invalid"
+        return p.resolve(), "ok"
+    except OSError:
+        return None, "invalid"
 
 
 def candidates_dir(cur: "Path | None" = None) -> "Path | None":
@@ -579,12 +614,32 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
         except ValueError:
             rel = ""
     thumb_p = rel if rel else f.name
+    # 「移出壁纸」的权限范围只认**明确配置且当前有效**的壁纸夹 (2026-11-29 P0-1):
+    # 没设置/配置失效时只能查看, 不再回退到当前文件所在目录。上一张/下一张仍用
+    # candidates_dir 的旧回退口径, 两者互不影响。
+    _recycle_dir, _dir_state = wallpaper_recycle_dir()
+    if _dir_state == "ok" and _recycle_dir is not None and f.parent == _recycle_dir:
+        in_wall_dir, wall_dir_state = True, "ok"
+    else:
+        in_wall_dir = False
+        wall_dir_state = _dir_state if _dir_state != "ok" else "outside"
     info = {
         "status": "ok", "active": True, "deep": deep,
         "file": {
             "name": f.name, "dir": str(f.parent), "path": str(f),
-            "size": st.st_size, "mtime": int(st.st_mtime), "ext": f.suffix.lower(),
+            "size": st.st_size, "mtime": int(st.st_mtime),
+            # 纳秒整数超过 JS 安全整数上限 (2^53): 必须用字符串跨 JSON,
+            # 否则浏览器回送时会被舍入, 未变化的文件也会被误判 (2026-11-29 P0-1)。
+            "mtime_ns": str(int(st.st_mtime_ns)),
+            # 文件对象身份 (卷+索引): 换图/回收确认时用来发现「同路径同时间但对象已换」
+            "file_id": f"{int(getattr(st, 'st_dev', 0) or 0)}:"
+                       f"{int(getattr(st, 'st_ino', 0) or 0)}",
+            "ext": f.suffix.lower(),
             "width": ww, "height": wh, "in_library": 1 if in_lib else 0,
+            "in_wall_dir": 1 if in_wall_dir else 0,
+            "wall_dir_state": wall_dir_state,
+            # 回收确认要绑定「确认时的实际配置目录」; 留空表示当前不可回收。
+            "wall_dir": str(_recycle_dir) if _dir_state == "ok" and _recycle_dir else "",
             "rel": rel,
             "thumb": (f"/api/local-img?p={quote(thumb_p)}"
                       f"&root={'img' if in_lib else 'wall'}&thumb=1"
@@ -599,6 +654,25 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
     # 壁纸夹里的位置 (第几张/共几张) —— 小控件底部那条进度线要用 (widget_window.folder_frac)
     _idx, _tot = wallpaper_position(f)
     info["folder"] = {"index": _idx, "total": _tot}
+    # 上一张/下一张/随机实际使用的候选目录: 配置壁纸夹优先, 未配置才回退当前文件目录。
+    # 前端按钮提示和换图结果都读这一份, 避免提示一个目录、实际在另一个目录里挑图。
+    _switch_dir = candidates_dir(f)
+    _switch_cfg = wallpaper_dir()
+    # 可切换性必须与 _step_wallpaper 的真值一致: 空夹、只剩当前一张、
+    # 夹里仅一张且不是当前这张都切不了 (无当前壁纸时从候选起步的规则不变)。
+    _switch_can = _tot >= 2
+    _switch_reason = ('none' if _switch_dir is None
+                      else 'empty' if _tot == 0
+                      else 'only_current' if (_tot == 1 and _idx == 1)
+                      else 'single_other' if _tot == 1
+                      else 'ok')
+    info["switch"] = {
+        "dir": str(_switch_dir) if _switch_dir is not None else "",
+        "source": ("none" if _switch_dir is None
+                   else ("configured" if _switch_cfg is not None else "current")),
+        "can_step": bool(_switch_can),
+        "reason": _switch_reason,
+    }
     aid = orb_rel = ""
     if in_lib:
         info["match"].update(kind="library", confidence=1.0, rel=rel, exact=True)

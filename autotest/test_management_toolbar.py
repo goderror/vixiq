@@ -256,22 +256,22 @@ class ManagementToolbarTests(unittest.TestCase):
             )
 
         wallpapers = self._toolbar_for("wallpapers")
-        wf_selection = self.doc.find_by_id("wf-selection-row")
-        self.assertIsNotNone(wf_selection, "missing #wf-selection-row")
+        wf_selection = self.doc.find_by_id("wf-selection-wrap")
+        self.assertIsNotNone(wf_selection, "missing #wf-selection-wrap")
         self.assertTrue(
-            wf_selection.has_class("wf-row-selection"),
-            "#wf-selection-row must be .wf-row-selection",
+            wf_selection.has_class("wf-selection-wrap"),
+            "#wf-selection-wrap must be .wf-selection-wrap",
         )
         self.assertTrue(
             any(a is wallpapers for a in wf_selection.ancestors),
-            "#wf-selection-row must be inside wallpapers toolbar",
+            "#wf-selection-wrap must be inside wallpapers toolbar",
         )
-        for ident in ("wf-batch-btn", "wf-batch-menu", "wf-recycle", "wf-sel-count"):
+        for ident in ("wf-selection-btn", "wf-batch-menu", "wf-recycle", "wf-sel-label"):
             element = self.doc.find_by_id(ident)
             self.assertIsNotNone(element, "missing #%s" % ident)
             self.assertTrue(
                 any(a is wf_selection for a in element.ancestors),
-                "#%s must be inside #wf-selection-row" % ident,
+                "#%s must be inside #wf-selection-wrap" % ident,
             )
 
     # ------------------------------------------------------------------ #
