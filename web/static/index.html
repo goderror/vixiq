@@ -8,8 +8,8 @@
      换图标后必须换 URL 才会重新拉取, 否则标签页一直显示旧图标 -->
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260919a">
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=20260919a">
-<link rel="stylesheet" href="/static/style.css?v=20261129s">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261129s">
+<link rel="stylesheet" href="/static/style.css?v=20261201g">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201g">
 </head>
 <body>
 
@@ -499,7 +499,16 @@
   <section id="tab-wallpapers" class="tabpage">
     <div class="panel">
       <div class="management-toolbar" data-management="wallpapers">
-      <div id="wf-pager" class="lib-pager management-pager"></div>
+      <div id="wf-pager" class="lib-pager management-pager">
+        <div class="pager-inner"></div>
+        <button id="wf-pager-toggle" type="button"
+                class="btn ghost management-toggle wf-pager-toggle"
+                data-management-toggle-custom="1"
+                aria-expanded="true" aria-controls="wf-extra-tools"
+                title="收起工具栏" aria-label="收起工具栏">
+          <span class="wf-pager-toggle-icon" aria-hidden="true">▾</span><span
+            class="wf-pager-toggle-text">收起工具栏</span></button>
+      </div>
       <div class="management-main">
       <div class="panel-head management-heading">
         <h2>🖼️ 壁纸管理</h2>
@@ -537,8 +546,6 @@
         <button id="wf-select-all" type="button" class="btn ghost wf-select-all"
                 aria-pressed="false" title="全选当前结果">
           <span class="wf-select-box" aria-hidden="true"></span><span class="wf-select-text">全选</span></button>
-        <button type="button" class="btn ghost management-toggle wf-collapse-btn" aria-expanded="true"
-                aria-controls="wf-extra-tools" hidden>收起菜单</button>
         <div class="lib-menu-wrap wf-tools-wrap">
           <button id="wf-tools-btn" type="button" class="btn ghost wf-tools-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="wf-tools-menu">工具 <span class="wf-caret" aria-hidden="true">▾</span></button>
@@ -552,10 +559,6 @@
               <span>管理分组</span><small>新建、改名或删除自定义分组</small></button>
             <button type="button" role="menuitem" onclick="wallDupesOpen()">
               <span>清理与图库相同的副本</span><small>核对字节一致后送入 Windows 回收站</small></button>
-            <button type="button" role="menuitem" onclick="wallFolderInfo()">
-              <span>壁纸夹信息</span><small>目录、张数、大小与最近扫描</small></button>
-            <div class="wf-menu-label">页面显示</div>
-            <button id="wf-more-toggle" type="button" role="menuitem" onclick="wallMoreToggle()">收起/展开工具栏</button>
           </div>
         </div>
       </div>
@@ -601,7 +604,21 @@
                 aria-pressed="false" title="只看与其它文件画面相同的版本"><span class="wf-toggle-box" aria-hidden="true"></span>仅同图版本</button>
         <button id="wf-clear-filters" type="button" class="btn ghost" onclick="wallClearFilters()" hidden>清除筛选</button>
         <span class="wf-filter-spacer" aria-hidden="true"></span>
+        <span id="wf-folder-summary" class="wf-folder-summary" hidden>
+          <span class="wf-folder-summary-name">壁纸夹</span>
+          <span class="wf-folder-summary-dot" aria-hidden="true">·</span>
+          <span id="wf-folder-summary-state" class="wf-folder-summary-state">尚未扫描</span>
+          <span id="wf-folder-scan-meta" class="wf-folder-scan-meta"></span>
+          <button id="wf-folder-info-btn" type="button" class="wf-info-btn"
+                  aria-label="查看壁纸夹详细信息" title="查看壁纸夹详细信息"
+                  aria-haspopup="dialog" aria-controls="lib-modal"
+                  onclick="wallFolderInfo()">ⓘ</button>
+        </span>
         <div id="wf-selection-wrap" class="lib-menu-wrap wf-selection-wrap" hidden>
+          <button id="wf-quick-fav" type="button" class="wf-quick-act"
+                  aria-pressed="false" aria-label="收藏所选壁纸" title="收藏">☆</button>
+          <button id="wf-quick-trash" type="button" class="wf-quick-act wf-quick-del"
+                  aria-label="移入应用回收站" title="移入应用回收站">🗑️</button>
           <button id="wf-selection-btn" type="button" class="btn wf-selection-btn"
                   data-wf-menu="wf-batch-menu" aria-haspopup="menu" aria-expanded="false"
                   aria-controls="wf-batch-menu"><span id="wf-sel-label">已选 0 张</span><span class="wf-caret" aria-hidden="true">▾</span></button>
@@ -651,7 +668,7 @@
               <div class="wf-menu-label">整理</div>
               <button type="button" role="menuitem" onclick="wallBatchAction('owner')">更改所属作品…</button>
               <button id="wf-batch-more-group" type="button" role="menuitem" onclick="wallBatchAction('group')">移动到分组…</button>
-              <button type="button" role="menuitem" onclick="wallBatchAction('labels')">替换标记…</button>
+              <button type="button" role="menuitem" onclick="wallBatchAction('labels')">壁纸标签…</button>
               <button id="wf-rename" type="button" role="menuitem" onclick="wallBatchAction('rename')">重命名…</button>
               <div id="wf-batch-desktop-multi-wrap">
                 <div class="wf-menu-label">桌面壁纸</div>
@@ -666,7 +683,7 @@
                 <button type="button" class="wf-batch-back" data-wf-back="more">‹ 返回</button>
                 <strong>移入回收站</strong>
               </div>
-              <button id="wf-batch-trash-app" type="button" role="menuitem" onclick="wallBatchAction('trash')">移入应用回收站（可恢复）</button>
+              <button id="wf-batch-trash-app" type="button" role="menuitem" onclick="wallBatchAction('trash')">移出壁纸库（可恢复）</button>
               <button id="wf-recycle" type="button" role="menuitem" onclick="wallBatchAction('delete')">送入 Windows 回收站</button>
             </div>
           </div>
@@ -680,9 +697,8 @@
       </div>
       </div>
       </div>
-      <!-- 以下随列表滚走; 完整路径与统计在「壁纸夹信息」弹窗 -->
-      <div class="wf-info-row">
-        <button id="wf-folder-info-btn" type="button" class="btn ghost" onclick="wallFolderInfo()">壁纸夹信息</button>
+      <!-- 以下随列表滚走; 归属扫描进行中时在这里补充状态, 收起工具栏后由分页行接续 -->
+      <div class="wf-info-row" hidden>
         <span id="wf-scan-status-line" class="status-line" role="status"></span>
       </div>
       <div id="wf-stats" class="stats-grid" hidden></div>
@@ -1068,10 +1084,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261129s"></script>
-<script src="/static/wallpaper-admin.js?v=20261129s"></script>
-<script src="/static/management-drawer-state.js?v=20261129s"></script>
-<script src="/static/management-toolbar.js?v=20261129s"></script>
+<script src="/static/app.js?v=20261201g"></script>
+<script src="/static/wallpaper-admin.js?v=20261201g"></script>
+<script src="/static/management-drawer-state.js?v=20261201g"></script>
+<script src="/static/management-toolbar.js?v=20261201g"></script>
 </body>
 </html>
 

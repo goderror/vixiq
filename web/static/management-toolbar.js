@@ -93,7 +93,9 @@
     TABS.forEach(function (n) {
       var t = toolbars[n] && toolbars[n].toggle;
       if (!t) return;
-      if (t.textContent !== text) t.textContent = text;
+      // 自定义开合按钮(壁纸分页行)自己维护「展开工具栏/收起工具栏」与图标
+      if (t.getAttribute('data-management-toggle-custom') !== '1'
+          && t.textContent !== text) t.textContent = text;
       if (t.getAttribute('aria-expanded') !== exp) t.setAttribute('aria-expanded', exp);
     });
   }
@@ -507,6 +509,8 @@
 
   function onPageClick(e) {
     if (!active) return;
+    // 分页行里的开合按钮走 onToolbarClick, 不能再被当成「翻页」触发收起/展开
+    if (e.target.closest && e.target.closest('.management-toggle')) return;
     var pager = e.target.closest && e.target.closest(
       '#lib-pager-top, #lib-pager-bottom, #authors-pager-top, #authors-pager-bottom, #wf-pager'
     );

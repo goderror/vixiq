@@ -2904,6 +2904,10 @@ _WALL_FILES = {"status": "idle", "stage": "", "done": 0, "total": 0, "current": 
                "error": "", "at": 0.0, "result": None}
 _WALL_FILES_LOCK = threading.Lock()
 
+# 壁纸库虚拟条目一次性补登记 (按 DB 路径记, 每个进程只自动跑一次; 方法本身可重跑)
+_WALL_LIB_BACKFILL_DONE: set[str] = set()
+_WALL_LIB_BACKFILL_LOCK = threading.Lock()
+
 # ── 🖼 壁纸库生成 ──
 # 从图库挑够格的页复制进壁纸夹 (core/wallpaper_lib.py)。上千行判定 + 几百 MB 的复制,
 # 同样不适合放在请求里等 → 后台线程 + 前端轮询, 与上面那份状态一模一样。
@@ -10860,6 +10864,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             with _db() as db:
                 db.record_wallpaper_usage(
                     aid, page_used, str(p), "crop" if cropped else "library")
+                if not cropped:
+                    # 原图直接作壁纸: 立即登记/复用壁纸库虚拟条目
+                    _register_library_entry_for(db, aid, page_used, p)
         except Exception:
             pass
         _notify_widget()
@@ -11625,6 +11632,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                         continue
                     _db3.record_wallpaper_usage(aid, it.get("page_num"), str(fp),
                                                 "library", backfilled=True)
+                    _register_library_entry_for(_db3, aid, it.get("page_num"), fp)
         except Exception:
             pass
         try:
@@ -11639,23 +11647,53 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                         "failed": bad, "failed_names": failed_names})
 
     # ---------------- 🖼 壁纸管理: 归属索引 / 扫描 / 回收 (2026-11-16) ----------------
-    def _wall_library_items(wall_dir: "Path | None") -> "tuple[list, int]":
-        """壁纸库里的「图库原图」: 设壁纸时直接引用原图、不复制到壁纸夹的记录。
+    def _ensure_wall_lib_backfill() -> None:
+        """首次打开壁纸库时, 把 wallpaper_usage 里的原图引用补登记成虚拟条目。
 
-        返回 (可浏览的原图条目, 去重后的引用总数)。条目只收图库根目录内的文件
-        (预览 URL 需要相对路径); 总数沿用旧口径, 包含根目录外仍存在的引用。
+        每个进程按 DB 路径只自动跑一次; backfill 方法本身幂等, 可再次手动执行。
         """
         try:
             img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
+            wall_dir = candidates_dir()
+            with _db() as db:
+                key = str(db.db_path)
+                with _WALL_LIB_BACKFILL_LOCK:
+                    if key in _WALL_LIB_BACKFILL_DONE:
+                        return
+                    db.backfill_library_wallpaper_entries(
+                        img_root=img_root, wall_dir=wall_dir)
+                    _WALL_LIB_BACKFILL_DONE.add(key)
         except Exception:
-            return [], 0
-        wall_resolved = wall_dir.resolve() if wall_dir is not None else None
-        out, seen = [], set()
+            pass
+
+    def _register_library_entry_for(db, artwork_id, page_num, path) -> None:
+        """直接使用图库原图时登记/复用虚拟条目; 壁纸夹内文件不登记。"""
+        try:
+            img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
+            db.ensure_library_wallpaper_entry(
+                artwork_id, page_num, str(path),
+                img_root=img_root, wall_dir=candidates_dir())
+        except Exception:
+            pass
+
+    def _wall_library_items(wall_dir: "Path | None") -> "tuple[list, int, list]":
+        """壁纸库里的「图库原图」虚拟条目。
+
+        返回 (可浏览条目, 登记总数, 全部条目)。条目身份来自持久化虚拟表；
+        文件缺失或不在图库根内时仍保留记录并标记状态，但不进可浏览列表。
+        """
+        _ensure_wall_lib_backfill()
+        try:
+            img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
+        except Exception:
+            return [], 0, []
         try:
             with _db() as db:
-                usages = db.list_wallpaper_usage(limit=5000, include_backfilled=True)
-                aids = sorted({str(u.get("artwork_id") or "") for u in usages
-                               if str(u.get("artwork_id") or "")})
+                entries = db.list_library_wallpaper_entries()
+                aids = sorted({str(e.get(k) or "")
+                               for e in entries
+                               for k in ("source_artwork_id", "owner_artwork_id")
+                               if str(e.get(k) or "")})
                 meta = {}
                 if aids:
                     ph = ",".join("?" * len(aids))
@@ -11664,8 +11702,10 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                             f"  FROM artworks a LEFT JOIN authors au ON au.author_id=a.author_id "
                             f" WHERE a.artwork_id IN ({ph})", aids):
                         meta[str(r["artwork_id"])] = dict(r)
+                groups = {int(r["id"]): str(r["name"] or "")
+                          for r in db.conn.execute("SELECT id,name FROM wallpaper_groups")}
         except Exception:
-            return [], 0
+            return [], 0, []
         cur_path = None
         try:
             cur = _wallpaper_file()
@@ -11673,71 +11713,111 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 cur_path = Path(cur).resolve()
         except Exception:
             cur_path = None
-        for u in usages:
-            raw = str(u.get("file_path") or "")
-            if not raw:
-                continue
+        browsable, all_items = [], []
+        for e in entries:
+            eid = f"lib:{int(e['id'])}"
+            src_aid = str(e.get("source_artwork_id") or "")
+            src_pn = e.get("source_page_num")
+            mode = str(e.get("owner_mode") or "inherit")
+            # 已解除归属不再回退到来源作品; 继承/人工才使用 owner 或来源
+            owner_aid = "" if mode == "cleared" else (
+                str(e.get("owner_artwork_id") or "") or src_aid)
+            owner_pn = None if not owner_aid else e.get("owner_page_num")
+            if owner_pn is None and owner_aid and owner_aid == src_aid:
+                owner_pn = src_pn
+            raw = str(e.get("source_path") or "")
+            fp, st, exists = None, None, False
+            if raw:
+                try:
+                    fp = Path(raw).resolve()
+                    exists = fp.is_file()
+                    if exists:
+                        st = fp.stat()
+                except OSError:
+                    fp = None
+            rel = ""
+            if fp is not None:
+                try:
+                    rel = fp.relative_to(img_root).as_posix()
+                except ValueError:
+                    rel = ""
+            status = "ok" if (exists and rel) else ("missing" if not exists else "outside")
+            m = meta.get(src_aid) or {}
+            om = meta.get(owner_aid) or {}
+            name = str(e.get("wallpaper_name") or "")
+            if not name:
+                name = fp.name if fp is not None else (Path(raw).name if raw else eid)
             try:
-                fp = Path(raw).resolve()
-            except OSError:
-                continue
-            if not fp.is_file() or (wall_resolved is not None and fp.parent == wall_resolved):
-                continue
-            key = str(fp)
-            if key in seen:
-                continue
-            seen.add(key)
+                labels = [str(x) for x in json.loads(e.get("labels_json") or "[]")]
+            except Exception:
+                labels = []
+            gid = e.get("group_id")
+            gname = ""
             try:
-                rel = fp.relative_to(img_root).as_posix()
-            except ValueError:
-                continue          # 图库根目录外: 计入总数, 但无法用 /api/local-img 预览
-            try:
-                st = fp.stat()
-            except OSError:
-                continue
-            aid = str(u.get("artwork_id") or "")
-            m = meta.get(aid) or {}
-            ver = int(st.st_mtime)
-            q = quote(rel, safe="")
-            out.append({
+                if gid is not None:
+                    gname = groups.get(int(gid), "")
+            except (TypeError, ValueError):
+                gname = ""
+            item = {
                 "kind": "library",
-                "name": fp.name,
-                "rel": rel,
-                "path": str(fp),
-                "size": int(st.st_size),
-                "mtime": ver,
+                "entry_id": eid,
+                "entry_kind": "library",
+                "storage": "library",
+                "name": name,
+                "rel": rel if exists else "",
+                "path": str(fp) if fp is not None else raw,
+                "size": int(st.st_size) if st else 0,
+                "mtime": int(st.st_mtime) if st else 0,
                 "width": 0,
                 "height": 0,
-                "format": fp.suffix.lstrip(".").upper(),
-                "artwork_id": aid,
-                "page_num": u.get("page_num"),
+                "format": fp.suffix.lstrip(".").upper() if fp is not None else "",
+                "artwork_id": owner_aid,
+                "page_num": owner_pn,
+                "owner_title": om.get("title") or "",
+                "owner_author_name": om.get("author_name") or "",
+                "source_artwork_id": src_aid,
+                "source_page_num": src_pn,
+                "source_title": m.get("title") or "",
+                "source_author_name": m.get("author_name") or "",
+                "revision": int(e.get("revision") or 0),
+                "source_confirmed": str(e.get("source_key") or "").startswith("page:"),
+                "source_status": status,
+                "source_exists": bool(exists),
+                "owner_mode": str(e.get("owner_mode") or "inherit"),
                 "match_kind": "library",
                 "match_label": "图库原图",
                 "confidence": 0,
                 "title": m.get("title") or "",
                 "author_name": m.get("author_name") or "",
-                "favorite": False,
-                "labels": [],
-                "group_id": None,
-                "group_name": "",
+                "favorite": bool(e.get("favorite")),
+                "labels": labels,
+                "group_id": gid,
+                "group_name": gname,
                 "source": "library",
-                "usage_source": u.get("source") or "",
-                "used_at": u.get("used_at") or "",
-                "source_url": ("https://www.pixiv.net/artworks/" + aid
-                               if aid.isdigit() else ""),
-                "url": "/api/local-img?p=" + q + "&_img_v=" + str(ver),
-                "thumb": "/api/local-img?p=" + q + "&thumb=1&_img_v=" + str(ver),
-                "is_r18": None,          # 由当前 pages 归属回填, 历史记录不参与分级
-                "current": 1 if cur_path is not None and fp == cur_path else 0,
-            })
+                "usage_source": "library",
+                "used_at": str(e.get("last_used_at") or ""),
+                "source_url": ("https://www.pixiv.net/artworks/" + src_aid
+                               if src_aid.isdigit() else ""),
+                "url": "",
+                "thumb": "",
+                "is_r18": None,
+                "current": 1 if (fp is not None and cur_path is not None
+                                 and fp == cur_path) else 0,
+            }
+            all_items.append(item)
+            if exists and rel:
+                ver = int(st.st_mtime)
+                q = quote(rel, safe="")
+                item["url"] = "/api/local-img?p=" + q + "&_img_v=" + str(ver)
+                item["thumb"] = "/api/local-img?p=" + q + "&thumb=1&_img_v=" + str(ver)
+                browsable.append(item)
         # 安全分级只认当前归属: pages.local_path 指向该路径、页未进回收站、
-        # 作品未失效且分级明确。历史 wallpaper_usage.artwork_id 仅用于展示。
-        # Windows 路径按「反斜杠转正斜杠 + 不区分大小写」核对归属。
+        # 作品未失效且分级明确。路径身份优先于历史 wallpaper_usage.artwork_id。
         def _norm_rel(s) -> str:
             return str(s or "").replace("\\", "/").strip("/").lower()
-        if out:
+        if browsable:
             owners = {}
-            rels = sorted({_norm_rel(e["rel"]) for e in out})
+            rels = sorted({_norm_rel(e["rel"]) for e in browsable})
             try:
                 with _db() as db:
                     for i in range(0, len(rels), 400):
@@ -11753,12 +11833,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                             owners.setdefault(_norm_rel(r["local_path"]), []).append(r["is_r18"])
             except Exception:
                 owners = {}
-            for e in out:
+            for e in browsable:
                 regs = owners.get(_norm_rel(e["rel"])) or []
                 # 无有效登记 / 多个页指向同一路径 / 分级未知 → 一律按未知处理
                 e["is_r18"] = (int(regs[0])
                                if len(regs) == 1 and regs[0] is not None else None)
-        return out, len(seen)
+        return browsable, len(entries), all_items
 
     @app.route("/api/wallpaper/files")
     def api_wallpaper_files():
@@ -11772,12 +11852,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "dupes": 0, "dupe_files": 0, "scanned_at": "", "library_refs": 0,
                 "library_total": 0}
         if d is None:
-            lib_items, lib_total = _wall_library_items(None)
+            lib_items, lib_total, lib_entries = _wall_library_items(None)
             zero["library_refs"] = lib_total
             zero["library_total"] = lib_total
             return jsonify({"ok": True, "dir": "", "scanned": False,
                             "stats": zero, "items": [], "library_items": lib_items,
-                            "groups": []})
+                            "library_entries": lib_entries, "groups": []})
         try:
             rows = _wall_list_files(_db)
         except Exception as e:
@@ -11803,6 +11883,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             r18 = r.get("is_r18")
             items.append({
                 "name": name,
+                "entry_id": "file:" + name,
+                "entry_kind": "file",
+                "storage": "wall",
                 "dir": str(d),
                 "path": str(fp),
                 "mtime_ns": str(int(st.st_mtime_ns)),
@@ -11844,12 +11927,13 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             "scanned_at": max((str(r.get("scanned_at") or "") for r in rows), default=""),
         }
         # 壁纸库 ≠ 壁纸夹：直接引用图库原图的设置记录不复制文件，但也要能在壁纸库里浏览/搜索。
-        library_items, library_refs = _wall_library_items(d)
+        library_items, library_refs, library_entries = _wall_library_items(d)
         stats["library_refs"] = library_refs
         stats["library_total"] = len(items) + library_refs
         return jsonify({"ok": True, "dir": str(d), "scanned": bool(items),
                         "stats": stats, "items": items,
-                        "library_items": library_items, "groups": groups})
+                        "library_items": library_items,
+                        "library_entries": library_entries, "groups": groups})
 
     @app.route("/api/wallpaper/files/scan", methods=["POST"])
     @wall_admin_exclusive
@@ -13490,7 +13574,11 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         """回收站数量 (导航角标): 作品 N 个 / 单图 M 张。轻量, 不返回明细。"""
         with _db() as db:
             wall_count = db.conn.execute('SELECT COUNT(*) FROM wallpaper_trash').fetchone()[0]
-            return jsonify({"status": "ok", **db.count_trashed(), "wallpapers": wall_count})
+            wall_lib_count = db.conn.execute(
+                'SELECT COUNT(*) FROM wallpaper_library_entries '
+                'WHERE removed_at IS NOT NULL').fetchone()[0]
+            return jsonify({"status": "ok", **db.count_trashed(),
+                            "wallpapers": wall_count, "wall_library": wall_lib_count})
 
     @app.route("/api/library/trash/list")
     def api_library_trash_list():

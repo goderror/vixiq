@@ -354,6 +354,7 @@ main { flex: 1; overflow-y: auto; padding: 20px; }
 /* ===== 作品网格 ===== */
 /* 图库结果容器需相对定位, 作为拖拽框选矩形的定位基准 */
 #lib-result { position: relative; }
+#wf-result { position: relative; }
 .works-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 14px;
@@ -389,6 +390,7 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 }
 /* 拖动过程中高亮命中卡片 */
 .lib-boxsel-active .work-card.box-hit { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lib-boxsel-active .wf-card.box-hit { outline: 2px solid var(--accent); outline-offset: 1px; }
 .work-card {
   background: var(--panel); border: 1px solid var(--border);
   border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
@@ -1168,7 +1170,7 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 
 /* 搜索框: 桌面占剩余空间, 280-520px; 只保留一个自绘 × */
 #tab-wallpapers .wf-search-box { flex: 1 1 280px; max-width: 520px; min-width: 0; }
-#tab-wallpapers .wf-search-box input { width: 100%; padding: 0 30px 0 10px; }
+#tab-wallpapers .wf-search-box input { width: 100%; padding: 0 30px 0 10px; min-width: 0; }
 #tab-wallpapers .wf-search-box .input-clear { right: 5px; width: 22px; height: 22px; font-size: 13px; }
 #tab-wallpapers .wf-search-box input::-webkit-search-cancel-button,
 #tab-wallpapers .wf-search-box input::-webkit-search-decoration {
@@ -1250,6 +1252,14 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 #tab-wallpapers .wf-filter-group > .wf-field-source { width: 170px; }
 #tab-wallpapers .wf-filter-group { display: contents; }
 #tab-wallpapers .wf-filter-spacer { flex: 1 1 auto; min-width: 0; }
+/* 常驻分页行: 左侧分页内容, 右端是工具栏开合按钮 (始终在可折叠主体之外) */
+#tab-wallpapers #wf-pager { align-items: center; gap: 6px; }
+#tab-wallpapers #wf-pager .pager-inner { flex: 1 1 auto; width: auto; min-width: 0; }
+#tab-wallpapers #wf-pager .wf-pager-toggle {
+  flex: 0 0 auto; height: 26px; min-height: 26px; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+}
+#tab-wallpapers #wf-pager .wf-pager-toggle-icon { display: none; font-size: 11px; line-height: 1; }
 #tab-wallpapers .wf-collapsed-sel {
   display: none; margin-left: 8px; padding: 1px 4px; border: 1px solid transparent;
   border-radius: 4px; background: none; color: var(--accent); font: inherit;
@@ -1258,7 +1268,22 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 #tab-wallpapers .wf-collapsed-sel:hover { background: rgba(25,118,210,.08); }
 #tab-wallpapers .wf-collapsed-sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 main.management-compact #tab-wallpapers .wf-collapsed-sel:not([hidden]) { display: inline; }
-#tab-wallpapers .wf-selection-wrap { display: inline-flex; flex: 0 0 auto; }
+#tab-wallpapers .wf-selection-wrap {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px;
+}
+#tab-wallpapers .wf-quick-act {
+  flex: 0 0 auto; width: 28px; height: 30px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--panel);
+  color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer;
+}
+#tab-wallpapers .wf-quick-act:hover { background: #f6f8fa; }
+#tab-wallpapers .wf-quick-act:focus-visible {
+  outline: 2px solid rgba(25,118,210,.45); outline-offset: 1px;
+}
+#tab-wallpapers .wf-quick-act.is-fav { color: #d99a00; border-color: rgba(217,154,0,.45); }
+#tab-wallpapers .wf-quick-act.wf-quick-del { color: #b3261e; }
+#tab-wallpapers .wf-quick-act.wf-quick-del:hover { background: rgba(179,38,30,.08); }
 #tab-wallpapers .wf-selection-btn { white-space: nowrap; border-color: rgba(25,118,210,.45); }
 #tab-wallpapers .wf-sel-detail { padding: 2px 0 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 #tab-wallpapers .wf-sel-counts { padding: 0 10px 4px; }
@@ -1355,14 +1380,64 @@ main.management-compact #tab-wallpapers .wf-collapsed-sel:not([hidden]) { displa
 #tab-wallpapers #wf-filter-count { display: none; }
 #tab-wallpapers #wf-filter-count:not([hidden]) { display: inline; }
 
-/* 信息行: 主区只留「壁纸夹信息」入口与扫描状态, 完整路径/统计在弹窗 */
+/* 壁纸夹快捷摘要: 工具栏直接显示总张数与最近扫描; ⓘ 打开同一份「壁纸夹信息」详情。
+   窄屏只留「壁纸夹 · N 张　ⓘ」, 扫描时间留在弹窗内。 */
+#tab-wallpapers .wf-folder-summary {
+  display: inline-flex; align-items: center; gap: 4px;
+  flex: 0 1 auto; min-width: 0;
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+#tab-wallpapers .wf-folder-summary[hidden],
+#tab-wallpapers .wf-folder-scan-meta[hidden] { display: none; }
+#tab-wallpapers .wf-folder-summary-name { flex: 0 0 auto; }
+#tab-wallpapers .wf-folder-summary-state { flex: 0 0 auto; color: var(--text); }
+#tab-wallpapers .wf-folder-scan-meta {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted);
+}
+#tab-wallpapers .wf-info-btn {
+  flex: 0 0 auto; width: 22px; height: 22px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 50%;
+  background: var(--panel); color: var(--muted);
+  font-size: 13px; line-height: 1; cursor: pointer;
+}
+#tab-wallpapers .wf-info-btn:hover {
+  color: var(--accent); border-color: var(--accent); background: #f6f8fa;
+}
+#tab-wallpapers .wf-info-btn:focus-visible {
+  outline: 2px solid rgba(25,118,210,.45); outline-offset: 1px;
+}
+/* 扫描状态行只在进行中占一行; 收起工具栏后由分页行的扫描入口接续反馈 */
+#tab-wallpapers .wf-info-row[hidden] { display: none; }
 #tab-wallpapers .wf-info-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
   margin: 0 0 8px; padding: 0 0 8px;
   border-bottom: 1px solid var(--border); color: var(--muted);
 }
 #tab-wallpapers .wf-info-row .status-line { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-#tab-wallpapers .wf-info-row #wf-folder-info-btn { padding: 2px 9px; font-size: 12px; }
+main.management-compact #tab-wallpapers .wf-info-row { display: none; }
+@media (max-width: 600px) {
+  #tab-wallpapers .wf-folder-scan-meta { display: none; }
+}
+@media (max-width: 380px) {
+  #tab-wallpapers .wf-folder-summary { gap: 1px; font-size: 11px; }
+  #tab-wallpapers .wf-info-btn { width: 20px; height: 20px; font-size: 12px; }
+  /* ≤380: 摘要移到首行靠「工具」; 第二行保留筛选/排序短文字/全选文字与已选快捷组 */
+  #tab-wallpapers .wf-folder-summary-name,
+  #tab-wallpapers .wf-folder-summary-dot { display: none; }
+  #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary {
+    grid-template-columns: max-content minmax(0,1fr) max-content max-content;
+  }
+  #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary #wf-scope-select {
+    grid-column: 1; width: 84px; min-width: 84px;
+  }
+  #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary .wf-search-box { grid-column: 2; }
+  #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary #wf-folder-summary {
+    grid-column: 3; align-self: center;
+  }
+  #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary .wf-tools-wrap { grid-column: 4; }
+  #tab-wallpapers .wf-quick-act { width: 26px; height: 28px; font-size: 13px; }
+}
 #tab-wallpapers .wf-empty .btn { margin-left: 8px; }
 #tab-wallpapers .wf-empty-reason { margin-right: 4px; }
 
@@ -1395,18 +1470,30 @@ main.management-compact #tab-wallpapers .wf-collapsed-sel:not([hidden]) { displa
 @media (max-width: 380px) {
   #tab-wallpapers .management-primary.wf-row-main .btn,
   #tab-wallpapers #wf-extra-tools .btn,
-  #tab-wallpapers #wf-extra-tools select { padding: 0 5px; font-size: 12px; }
-  #tab-wallpapers #wf-extra-tools { gap: 3px; }
+  #tab-wallpapers #wf-extra-tools select { padding: 0 3px; font-size: 12px; }
+  #tab-wallpapers #wf-extra-tools { gap: 2px; }
   #tab-wallpapers .management-primary.wf-row-main .wf-scope .view-btn {
     min-width: 58px; padding: 0 8px; font-size: 12px;
   }
-  #tab-wallpapers .wf-sort-prefix { display: none; }
+  #tab-wallpapers .wf-sort-prefix { display: inline; }
+  #tab-wallpapers #wf-sort-btn .wf-sort-field { display: none; }
   #tab-wallpapers #wf-sort-btn .wf-caret { display: none; }
+  /* 「排序」两个字必须完整可见; 筛选去箭头给第二行让位 */
+  #tab-wallpapers #wf-extra-tools .wf-sort-wrap { flex: 0 0 auto; }
+  #tab-wallpapers #wf-extra-tools .wf-sort-btn { min-width: 44px; }
+  #tab-wallpapers #wf-filter-btn .wf-caret { display: none; }
   #tab-wallpapers .wf-select-all { padding: 0 5px; }
   #tab-wallpapers .wf-select-text { display: inline; }
   #tab-wallpapers .wf-collapsed-sel { margin-left: 2px; padding: 1px 2px; font-size: 11px; }
   #tab-wallpapers .wf-selection-btn .wf-caret { display: none; }
   #tab-wallpapers #wf-pager .wf-page-edge { display: none; }
+  /* 分页行右端开合按钮窄屏只留图标; 扫描/已选出现时让出总数文字 */
+  #tab-wallpapers #wf-pager .wf-pager-toggle { width: 26px; padding: 0; justify-content: center; }
+  #tab-wallpapers #wf-pager .wf-pager-toggle-text { display: none; }
+  #tab-wallpapers #wf-pager .wf-pager-toggle-icon { display: inline; }
+  #tab-wallpapers #wf-pager .pager-inner { gap: 2px; }
+  #tab-wallpapers #wf-pager:has(.wf-scan-chip:not([hidden])) .pager-total,
+  #tab-wallpapers #wf-pager:has(.wf-collapsed-sel:not([hidden])) .pager-total { display: none; }
 }
 /* ===== 作者管理工具栏: 桌面两行 + 窄屏更多 (2026-11-24) ===== */
 .management-primary.au-row-main { flex-wrap:nowrap; align-items:center; gap:6px; margin:0; }
@@ -2311,19 +2398,59 @@ body.ob-open { overflow: hidden; }
 .wf-action-group { display:flex; align-items:center; gap:6px; flex-wrap:wrap; border-left:1px solid var(--border); padding-left:10px; }
 .wf-action-group > span { color:var(--muted); font-size:12px; }
 .wf-more { position:absolute; right:8px; top:8px; z-index:2; width:30px; height:28px; border:0; border-radius:6px; background:rgba(255,255,255,.94); color:#283447; font-size:24px; line-height:20px; cursor:pointer; }
+/* 壁纸卡: 星标 / 回收 / 更多固定成同一组, 覆盖在缩略图上, 不压标题 */
+.wf-card-actions {
+  position:absolute; right:8px; top:8px; z-index:2;
+  display:inline-flex; align-items:center; gap:2px; padding:2px;
+  border-radius:8px; background:rgba(255,255,255,.94);
+  box-shadow:0 1px 4px rgba(0,0,0,.18);
+}
+.wf-card-actions .wf-more,
+.wf-card-act {
+  position:static; right:auto; top:auto;
+  width:26px; height:26px; padding:0;
+  display:inline-flex; align-items:center; justify-content:center;
+  border:0; border-radius:6px; background:transparent;
+  color:#283447; font-size:15px; line-height:1; cursor:pointer;
+}
+.wf-card-actions .wf-more { font-size:20px; line-height:1; }
+.wf-card-act.is-fav { color:#d99a00; }
+.wf-card-act.wf-del { color:#b3261e; }
+.wf-card-actions .wf-more:hover,
+.wf-card-act:hover { background:#eef2f7; }
+.wf-card-act.wf-del:hover { background:rgba(179,38,30,.10); }
+.wf-card-actions .wf-more:focus-visible,
+.wf-card-act:focus-visible { outline:2px solid var(--accent, #4378bc); outline-offset:1px; }
+@media (max-width: 760px) {
+  /* 触屏把三颗快捷图标撑到 30px, 仍与左上角选择框分开 */
+  .wf-card-act, .wf-card-actions .wf-more { width:30px; height:30px; font-size:17px; }
+  .wf-card-actions .wf-more { font-size:22px; }
+}
 .wf-card .wf-pick { left:8px; right:auto; }
 .wf-card .wf-cur { top:auto; bottom:8px; }
-.wf-lib-card .wf-lib-badge {
-  position:absolute; left:8px; top:8px; z-index:2; padding:1px 7px; border-radius:999px;
-  font-size:11px; background:rgba(25,118,210,.12); color:#1976d2;
-  border:1px solid rgba(25,118,210,.28); pointer-events:none;
-}
 .wf-lib-card button.wf-thumb { cursor:zoom-in; }
 .wf-card button.wf-thumb { border:0; padding:0; width:100%; border-radius:0; }
 .wf-badges { display:flex; flex-wrap:wrap; gap:4px; max-height:46px; overflow:hidden; }
 .wf-detail { display:grid; grid-template-columns:160px minmax(0,1fr); gap:16px; overflow-wrap:anywhere; }
 .wf-detail-img { width:100%; height:160px; object-fit:contain; border-radius:8px; background:rgba(128,128,128,.08); }
+.wf-detail-unavailable {
+  display:flex; align-items:center; justify-content:center; text-align:center;
+  font-size:12px; line-height:1.6; color:var(--muted); padding:12px;
+  background:repeating-linear-gradient(45deg, #eef1f5, #eef1f5 8px, #e6eaf0 8px, #e6eaf0 16px);
+}
 .wf-detail p { margin:8px 0; }
+.wf-label-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; min-height:28px; }
+.wf-label-chip {
+  display:inline-flex; align-items:center; gap:4px; padding:2px 6px 2px 9px;
+  border-radius:999px; background:rgba(25,118,210,.1); color:#1565c0;
+  border:1px solid rgba(25,118,210,.25); font-size:12px;
+}
+.wf-label-chip button {
+  border:0; background:transparent; color:inherit; cursor:pointer;
+  font-size:14px; line-height:1; padding:0 2px;
+}
+.wf-label-mode { display:flex; gap:16px; margin:10px 0; flex-wrap:wrap; }
+.wf-label-mode label { display:inline-flex; align-items:center; gap:4px; }
 .wf-path-text { overflow-wrap:anywhere; word-break:break-all; }
 .wf-target-list { max-height:220px; overflow:auto; margin:8px 0; padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:#fafcff; }
 .wf-target-list > div { display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid rgba(0,0,0,.04); font-size:12px; overflow-wrap:anywhere; }
@@ -2346,6 +2473,12 @@ body.ob-open { overflow: hidden; }
 .wf-group-editor input, .wf-group-create input { min-width:0; flex:1; }
 .wf-trash-list article { display:flex; gap:12px; align-items:center; padding:12px 0; border-bottom:1px solid var(--border); flex-wrap:wrap; }
 .wf-trash-list img { width:90px; height:64px; object-fit:contain; }
+.wf-trash-section-title { margin:16px 0 4px; font-size:13px; font-weight:600; color:var(--muted); }
+.wf-trash-noimg {
+  width:90px; height:64px; display:flex; align-items:center; justify-content:center;
+  padding:6px; text-align:center; font-size:12px; line-height:1.4;
+  color:var(--muted); background:#eef1f5; border-radius:6px;
+}
 .wf-trash-list article > div { flex:1; min-width:140px; overflow-wrap:anywhere; }
 .wf-info-row { border-bottom:1px solid var(--border); padding:10px 0; overflow-wrap:anywhere; }
 @media(max-width:600px) {
@@ -2367,6 +2500,12 @@ body.ob-open { overflow: hidden; }
   cursor: zoom-in; overflow: hidden;
 }
 .wf-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.wf-thumb-unavailable {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; padding: 12px; text-align: center;
+  font-size: 12px; color: var(--muted);
+  background: repeating-linear-gradient(45deg, #eef1f5, #eef1f5 8px, #e6eaf0 8px, #e6eaf0 16px);
+}
 .wf-cur {
   position: absolute; left: 8px; top: 8px; padding: 1px 8px; border-radius: 999px;
   background: #2f8f83; color: #fff; font-size: 11px; font-weight: 600;
@@ -2379,6 +2518,7 @@ body.ob-open { overflow: hidden; }
 .wf-tag.visual { background: rgba(123,31,162,.1); color: #7b1fa2; border-color: rgba(123,31,162,.25); }
 .wf-tag.manual { background: rgba(47,143,131,.12); color: #2f8f83; border-color: rgba(47,143,131,.3); }
 .wf-tag.orphan { background: rgba(249,168,37,.14); color: #a06a00; border-color: rgba(249,168,37,.45); }
+.wf-tag.missing { background: rgba(179,38,30,.12); color: #b3261e; border-color: rgba(179,38,30,.35); }
 .wf-name {
   font-size: 12px; font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2426,6 +2566,7 @@ body.ob-open { overflow: hidden; }
 .card-peek .w-title,
 .card-peek .wf-thumb,
 .card-peek .wf-pick,
+.card-peek .wf-card-actions,
 .card-peek .wf-more,
 .card-peek .wf-lib-badge,
 .card-peek .wf-cur,

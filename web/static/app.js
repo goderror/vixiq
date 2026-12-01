@@ -94,7 +94,7 @@ function cardPeekShow(card) {
   clone.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
   // 抽屉只保留详情正文: 去掉角标/图/标题/勾选框/按钮, 也不带原生 title 提示
   clone.querySelectorAll('[title]').forEach(el => el.removeAttribute('title'));
-  clone.querySelectorAll('.wf-lib-badge, .wf-thumb, .wf-pick, .wf-more, .wf-cur, .wf-name')
+  clone.querySelectorAll('.wf-lib-badge, .wf-thumb, .wf-pick, .wf-card-actions, .wf-more, .wf-cur, .wf-name')
     .forEach(el => el.remove());
   if (clone.classList.contains('wf-lib-card')) {
     const meta = clone.querySelector('.wf-meta');
@@ -712,15 +712,16 @@ function wallWatch() {
 // 数据来自 wallpaper_files 索引: 打开页面读一次, 扫描时轮询进度。
 // 扫描只读; 删副本必须勾选, 且只进 Windows 电脑回收站 (图库与数据库都不碰)。
 let WFD = null;                 // /api/wallpaper/files 的最近结果
-let WF_FILTER = 'all';          // 归属: all/owned/orphan
-let WF_SCOPE = 'wall';          // 范围: wall=壁纸夹 / library=壁纸库(含图库原图)
-let WF_FAV_ONLY = false;        // 仅收藏（壁纸夹文件）
-let WF_DUPE_ONLY = false;       // 仅同图版本（壁纸夹文件）
+let WF_FILTER = 'all';          // 归属: all/owned/orphan（实体与图库原图共同生效）
+let WF_SCOPE = 'library';       // 范围: wall=壁纸夹 / library=壁纸库(含图库原图, 默认)
+let WF_FAV_ONLY = false;        // 仅收藏（实体与图库原图共同生效）
+let WF_DUPE_ONLY = false;       // 仅同图版本（只作用于壁纸夹文件）
 let WF_SOURCE = 'all';          // 壁纸库来源: all/wall/library
-const WF_SEL = new Set();        // 当前范围勾选的文件名
+const WF_SEL = new Set();        // 当前范围勾选的实体文件名
+const WF_LIB_SEL = new Set();    // 当前范围勾选的图库原图条目 ID（lib:<id>）
 const WF_SCOPE_STATE = {
-  wall: {sel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
-  library: {sel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
+  wall: {sel: new Set(), libSel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
+  library: {sel: new Set(), libSel: new Set(), page: 1, group: '', favorite: false, dupe: false, source: 'all'},
 };
 let wfTimer = null;
 // 归属扫描状态: 进度条 / 折叠后的分页行状态 / 失败与读进度失败都用这一份
@@ -863,30 +864,66 @@ async function wallFilesScan(deep) {
 }
 window.wallFilesScan = wallFilesScan;
 
+let _wallScanSummaryTimer = null;
+
+// 收起扫描摘要: 与图库健康条一致, 正常结果亮一小会儿后自动收起; 需要时可清掉跨页缓存
+function wallScanSummaryHide(clearStored) {
+  if (_wallScanSummaryTimer) {
+    clearTimeout(_wallScanSummaryTimer);
+    _wallScanSummaryTimer = null;
+  }
+  const box = $('#wf-scan-summary'), txt = $('#wf-scan-summary-text');
+  const look = $('#wf-scan-look');
+  if (box) { box.hidden = true; box.classList.add('hidden'); }
+  if (txt) txt.textContent = '';
+  if (look) look.hidden = true;
+  if (clearStored) {
+    try { localStorage.removeItem('vixiq.wall.lastScan'); } catch (e) {}
+  }
+}
+
 function wallPaintScanSummary(r, persist) {
   const box = $('#wf-scan-summary'), txt = $('#wf-scan-summary-text');
   const look = $('#wf-scan-look');
   if (!box || !txt) return;
+  if (_wallScanSummaryTimer) {
+    clearTimeout(_wallScanSummaryTimer);
+    _wallScanSummaryTimer = null;
+  }
   if (!r) {
-    box.classList.add('hidden'); box.hidden = true; txt.textContent = '';
-    if (look) look.hidden = true;
+    wallScanSummaryHide(false);
     return;
   }
   const total = Number(r.total) || 0;
+  const orphan = Number(r.orphan) || 0;
+  const dupes = Number(r.dupes) || 0;
   if (!total) {
     // 空目录/没有支持的格式: 明确说明, 不提供会得到零结果的直达按钮
     txt.textContent = '本次扫描未发现可扫描的图片（壁纸夹为空或没有支持的格式）';
     if (look) look.hidden = true;
   } else {
     txt.textContent = `本次扫描 ${total} 张 · 已归属 ${Number(r.owned) || 0} 张`
-      + ` · 未归属 ${Number(r.orphan) || 0} 张`
-      + (r.dupes ? ` · 发现 ${r.dupes} 组同图版本` : '');
-    if (look) look.hidden = false;
+      + ` · 未归属 ${orphan} 张`
+      + (dupes ? ` · 发现 ${dupes} 组同图版本` : '');
+    if (look) {
+      look.hidden = !(orphan || dupes);
+      const btns = look.querySelectorAll('button');
+      if (btns[0]) btns[0].style.display = orphan > 0 ? '' : 'none';
+      if (btns[1]) btns[1].style.display = dupes > 0 ? '' : 'none';
+    }
   }
   box.hidden = false;
   box.classList.remove('hidden');
   if (persist) {
     try { localStorage.setItem('vixiq.wall.lastScan', JSON.stringify(r)); } catch (e) {}
+  }
+  // 正常扫描(没有未归属)与健康条一致: 亮 8 秒后收起, 不跨页恢复;
+  // 有未归属时保留为可操作结果。
+  if (orphan <= 0) {
+    _wallScanSummaryTimer = setTimeout(() => {
+      _wallScanSummaryTimer = null;
+      wallScanSummaryHide(true);
+    }, HEALTH_OK_SHOW_MS);
   }
 }
 
@@ -6442,8 +6479,11 @@ function checkStatusInfo() {
            suspicious: sus, todos: todo, last_checked_at: rc.time || '' };
 }
 
-// 一行状态 + 对应动作; 报告/面板/健康条都用它, 避免三处各写一套文案
-function checkStatusLineHtml() {
+// 一行状态 + 对应动作; 报告/面板/健康条都用它, 避免三处各写一套文案。
+// scope='health': 健康条里体检结论单独带「体检」前缀与日期, 和左侧磁盘同步摘要区分开;
+// 尚未体检时也说「尚未体检」, 不与磁盘对账混成同一件事。
+function checkStatusLineHtml(scope = '') {
+  const inHealthBar = scope === 'health';
   const st = checkStatusInfo();
   const when = st.last_checked_at ? ` · ${esc(st.last_checked_at)}` : '';
   const sus = Number(st.suspicious) || 0, todo = Number(st.todos) || 0;
@@ -6451,7 +6491,7 @@ function checkStatusLineHtml() {
     return `<span class="lib-sync-line">⏳ 正在检查：${esc(checkStepTitle(st.running || checkRunning || ''))}</span>`;
   }
   if (st.state === 'never') {
-    return `<span class="lib-sync-line">🩺 尚未检查</span>` +
+    return `<span class="lib-sync-line">🩺 ${inHealthBar ? '尚未体检' : '尚未检查'}</span>` +
       `<button class="btn accent" onclick="startLibraryCheck()">🔍 检查全部</button>`;
   }
   if (st.state === 'incomplete') {
@@ -6462,7 +6502,7 @@ function checkStatusLineHtml() {
       `<button class="btn ghost" onclick="openCheckReport()">📋 查看报告</button>`;
   }
   if (st.state === 'ok') {
-    return `<span class="lib-sync-line health-ok">✓ 未发现异常${when}</span>` +
+    return `<span class="lib-sync-line health-ok">✓ ${inHealthBar ? '体检未发现异常' : '未发现异常'}${when}</span>` +
       `<button class="btn ghost" onclick="openCheckReport()">📋 查看报告</button>`;
   }
   return `<span class="lib-sync-line lib-sync-clickable" title="点击查看完整体检报告" onclick="showSelfCheckReport()">🩺 有待处理项 ${sus + todo}` +
@@ -6496,7 +6536,7 @@ function paintLibHealth(flash = false) {
   const cs = checkStatusInfo();
   const csIssue = ['running', 'issues', 'incomplete'].includes(cs.state);
   const csLine = (cs.state === 'issues' && rc && rc.bar_dismissed)
-    ? '' : checkStatusLineHtml();
+    ? '' : checkStatusLineHtml('health');
   // 正常态只亮一小会儿: 同步磁盘/刷新/整理文件夹等主动操作后 flash 一下, 8 秒后自动收起;
   // 周期轮询不重新点亮。有异常/体检报告/体检中则一直显示, 直到问题解决。
   const issue = !!(unavailable || miss || empty || bad || pend || norm || incomplete
@@ -6518,16 +6558,15 @@ function paintLibHealth(flash = false) {
   }
   bar.style.display = visible ? '' : 'none';
   if (!visible) { bar.innerHTML = ''; return; }
-  const clean = !!(h && !unavailable && !miss && !empty && !bad && !pend && !norm
-                   && !incomplete && !showReport && !checkRunning && !csIssue);
   if (unavailable) {
     bar.innerHTML = `<span class="lib-sync-line">⚠ ${esc(window._libUnavailableReason || '图库不可用：磁盘未连接或图库目录无法访问')}</span>`
       + `<span class="hint">缺失判定与清理已暂缓，磁盘恢复后重新同步即可。</span>`
       + `<button class="btn ghost" onclick="manualSyncDisk()">重试同步</button>`;
     return;
   }
+  // 这里只报磁盘对账来源; 体检结论由 csLine 单独给出(带日期和「查看报告」),
+  // 两项都正常时「未发现异常」只出现一次, 不再紧跟一枚重复的绿色徽标。
   bar.innerHTML = `<span class="lib-sync-line">🔄 已与磁盘同步 · 扫描 ${h ? h.scanned_images : 0} 图</span>` +
-    (clean ? `<span class="health-ok">✓ 未发现异常</span>` : '') +
     (incomplete ? `<span class="lib-sync-line" title="这些目录/文件本次读不了，其中的作品暂不判缺失">⚠ 扫描不完整：${(h.unreadable_dirs || []).length} 项不可读 · 缺失判定已暂缓</span>` : '') +
     (miss ? `<button type="button" class="health-badge miss" title="点击查看具体是哪些作品" onclick="showLibHealthDetail('missing')">⚠ 文件缺失 ${miss}</button>` : '') +
     (pend ? `<button type="button" class="health-badge miss" title="点击查看多候选移动 / 同名不同内容" onclick="showLibHealthDetail('pending')">❓️ 待确认 ${pend}</button>` : '') +
@@ -9675,18 +9714,41 @@ window.libToggleSel = function (cb, ev = {}) {
 //   随内容滚动上移, 当前角跟随鼠标 → 从起点行一路框到当前行, 实现「从初始行一直选到末尾行」
 const _BOX_T = 6; // 激活框选的拖动阈值 px
 const _BOX_EDGE = 48; // 靠近滚动容器上/下边缘多少 px 触发自动滚动
-function initBoxSelect(container) {
+function initBoxSelect(container, opts) {
   if (!container) return;
+  // 默认保持图库口径; 壁纸页通过 opts 接入统一条目 ID 与两套选择集合
+  const cfg = Object.assign({
+    grid: '.works-grid',
+    card: '.work-card',
+    key: card => {
+      const cb = card.querySelector('input[data-key]');
+      return cb ? String(cb.dataset.key) : '';
+    },
+    add: k => libSelected.add(k),
+    remove: k => libSelected.delete(k),
+    sync: () => syncLibSelUI(),
+    syncChecks: () => {
+      container.querySelectorAll('input[data-key]').forEach(inp => {
+        inp.checked = libSelected.has(String(inp.dataset.key));
+      });
+    },
+    allow: null,
+    exclude: 'input, button, a, select, textarea, .card-sel, .w-actions, .w-path, '
+      + '.w-title, .w-meta, .w-pages, .w-file, .w-tags, .w-author, .w-link, .tag',
+    flagHost: container,
+    flagKey: 'boxDragged',
+    flagTtl: 0,
+  }, opts || {});
   let sel = null;           // 当前框选状态
   const clear = () => { sel = null; };
 
   container.addEventListener('mousedown', (e) => {
-    // 仅在左键、图库面板、网格视图下生效; 点交互元素(按钮/链接/输入)不触发
-    if (e.button !== 0 || !container.querySelector('.works-grid')) return;
-    // 排除对交互控件的误触: checkbox/label/button/a/input
-    // 文字元素(标题/作者/元信息/标签/路径等)也排除 → 交给浏览器原生文本选择, 可拖选复制
-    const t = e.target.closest('input, button, a, select, textarea, .card-sel, .w-actions, .w-path, .w-title, .w-meta, .w-pages, .w-file, .w-tags, .w-author, .w-link, .tag');
-    if (t) return;
+    // 仅在左键、网格视图下生效; 点交互元素(按钮/链接/输入)不触发
+    if (e.button !== 0 || !container.querySelector(cfg.grid)) return;
+    // 排除对交互控件的误触; 允许缩略图等指定元素起拖(拖拽超过阈值时不触发原点击)
+    const allowFrom = cfg.allow && e.target.closest(cfg.allow);
+    const t = e.target.closest(cfg.exclude);
+    if (t && !allowFrom) return;
 
     // 实际滚动的容器: 页面布局里是 main (window 不滚), 兜底到 documentElement
     const scroller = container.closest('main') || document.scrollingElement || document.documentElement;
@@ -9695,7 +9757,7 @@ function initBoxSelect(container) {
       docX0: e.clientX + scroller.scrollLeft,   // 起始角: 文档坐标 (滚动后仍固定在初始那一行)
       docY0: e.clientY + scroller.scrollTop,
       cx: e.clientX, cy: e.clientY,   // 最近一次鼠标视口坐标 (滚轮滚动时没有 mousemove, 用它重算)
-      ctrl: e.ctrlKey || e.metaKey,   // Ctrl/⌘ = 重新框选 (替代现有选择)
+      ctrl: e.ctrlKey || e.metaKey,   // Ctrl/⌘ = 取消框内已有选择
       box: document.createElement('div'),
       active: false,
       scroller,
@@ -9721,7 +9783,7 @@ function initBoxSelect(container) {
       sel.box.style.width = (bx1 - bx0) + 'px';
       sel.box.style.height = (by1 - by0) + 'px';
       // 命中判定: 卡片文档坐标 = 视口坐标 + 当前滚动量, 与框文档矩形比较
-      container.querySelectorAll('.work-card').forEach(card => {
+      container.querySelectorAll(cfg.card).forEach(card => {
         const cr = card.getBoundingClientRect();
         const crl = cr.left + sl, crt = cr.top + st;
         const overlap = !(crl > bx1 || crt > by1 || crl + cr.width < bx0 || crt + cr.height < by0);
@@ -9779,39 +9841,47 @@ function initBoxSelect(container) {
       const box = sel.box;
       try { container.removeChild(box); } catch (e) { /* 节点已被列表刷新替换 */ }
       if (!sel.active) { clear(); return; }   // 没拖成矩形, 当普通点击
-      // 标记本次为真实拖拽, 让随后补发的 click 不再触发卡片切换选中
-      container.dataset.boxDragged = '1';
+      // 标记本次为真实拖拽, 让随后补发的 click 不再触发卡片切换选中/预览。
+      // 只拦截同一交互序列的尾随 click: 下一次独立按下会先触发 mousedown,
+      // 在 capture 阶段清除标记; TTL 仅作兜底。
+      cfg.flagHost.dataset[cfg.flagKey] = '1';
+      let guardTimer = 0;
+      const onNextDown = () => clearGuard();
+      const clearGuard = () => {
+        try { delete cfg.flagHost.dataset[cfg.flagKey]; } catch (e) {}
+        if (guardTimer) { clearTimeout(guardTimer); guardTimer = 0; }
+        document.removeEventListener('mousedown', onNextDown, true);
+      };
+      document.addEventListener('mousedown', onNextDown, true);
+      if (cfg.flagTtl) guardTimer = setTimeout(clearGuard, cfg.flagTtl);
       // 最终选区: 与 update 同一文档坐标算法 (鼠标文档坐标 = 视口坐标 + 当前滚动量)
       const sl = sel.scroller.scrollLeft, st = sel.scroller.scrollTop;
       const docCX = ev.clientX + sl, docCY = ev.clientY + st;
       const bx0 = Math.min(sel.docX0, docCX), by0 = Math.min(sel.docY0, docCY);
       const bx1 = Math.max(sel.docX0, docCX), by1 = Math.max(sel.docY0, docCY);
       let keys = [];
-      container.querySelectorAll('.work-card').forEach(card => {
+      container.querySelectorAll(cfg.card).forEach(card => {
         card.classList.remove('box-hit');
         const cr = card.getBoundingClientRect();
         const crl = cr.left + sl, crt = cr.top + st;
         const overlap = !(crl > bx1 || crt > by1 || crl + cr.width < bx0 || crt + cr.height < by0);
         if (overlap) {
-          const cb = card.querySelector('input[data-key]');
-          if (cb) keys.push(String(cb.dataset.key));
+          const k = cfg.key(card);
+          if (k) keys.push(String(k));
         }
       });
       if (keys.length) {
         if (sel.ctrl) {
           // Ctrl/⌘ + 拖拽 = 反向取消: 把框中的项从现有选择里移除
-          keys.forEach(k => libSelected.delete(k));
+          keys.forEach(k => cfg.remove(k));
         } else {
           // 普通拖拽 = 追加到现有选择 (再次框选不会清掉之前选中的)
-          keys.forEach(k => libSelected.add(k));
+          keys.forEach(k => cfg.add(k));
         }
-        // 同步 checkbox 显示
-        container.querySelectorAll('input[data-key]').forEach(inp => {
-          inp.checked = libSelected.has(String(inp.dataset.key));
-        });
+        cfg.syncChecks();
       }
       clear();
-      syncLibSelUI();
+      cfg.sync();
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
@@ -9963,7 +10033,8 @@ function _trashReasonLabel(x) {
 async function loadTrashBadge() {
   try {
     const r = await api('/api/library/trash/count');
-    const n = Number((r && r.artworks) || 0) + Number((r && r.pages) || 0) + Number((r && r.wallpapers) || 0);
+    const n = Number((r && r.artworks) || 0) + Number((r && r.pages) || 0)
+      + Number((r && r.wallpapers) || 0) + Number((r && r.wall_library) || 0);
     const b = $('#trash-badge');
     if (!b) return;
     b.textContent = String(n);

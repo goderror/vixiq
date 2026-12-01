@@ -5567,6 +5567,327 @@ class PixivDatabase:
                 return dict(row)
         return None
 
+    # ===== 壁纸库虚拟条目（图库原图直接作壁纸，2026-11-30） =====
+    # 实体条目继续用 wallpaper_files；这里只保存原图引用的壁纸侧信息与来源身份。
+    # source_key 唯一: page:<作品>:<页> / path:<规范化绝对路径>。
+
+    @staticmethod
+    def _wall_lib_norm_path(raw) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        try:
+            return str(Path(text).resolve()).replace("\\", "/")
+        except OSError:
+            return text.replace("\\", "/")
+
+    @staticmethod
+    def _wall_lib_rel(norm_path: str, img_root) -> str:
+        if not norm_path or img_root is None:
+            return ""
+        try:
+            return Path(norm_path).resolve().relative_to(
+                Path(img_root).resolve()).as_posix()
+        except (ValueError, OSError):
+            return ""
+
+    def _wall_lib_pages_by_rel(self, rel: str) -> "list[dict]":
+        if not rel:
+            return []
+        rows = self.conn.execute(
+            "SELECT p.artwork_id, p.page_num, p.local_path FROM pages p "
+            "JOIN artworks a ON a.artwork_id = p.artwork_id "
+            "WHERE p.trashed_at IS NULL AND a.deleted_at IS NULL "
+            "  AND LOWER(REPLACE(p.local_path, char(92), '/')) = ?",
+            (rel.replace("\\", "/").strip("/").lower(),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _wall_lib_page(self, artwork_id: str, page_num) -> "dict | None":
+        try:
+            pn = int(page_num)
+        except (TypeError, ValueError):
+            return None
+        row = self.conn.execute(
+            "SELECT p.artwork_id, p.page_num, p.local_path FROM pages p "
+            "JOIN artworks a ON a.artwork_id = p.artwork_id "
+            "WHERE p.artwork_id=? AND p.page_num=? "
+            "  AND p.trashed_at IS NULL AND a.deleted_at IS NULL",
+            (str(artwork_id or ""), pn)).fetchone()
+        return dict(row) if row else None
+
+    def resolve_library_entry_source(self, artwork_id, page_num, file_path,
+                                     img_root=None, wall_dir=None) -> "dict | None":
+        """把一条原图使用记录解析成可持久化的来源身份。
+
+        优先按「当前路径 → 当前唯一页」确认来源（路径是实际用的那张图）；
+        路径确认不了时，再看历史作品/页是否已迁移到新路径；
+        都确认不了就保留 path 身份与历史作品/页提示。壁纸夹内文件返回
+        ``is_wall_file=True``，调用方据此走实体条目，不建虚拟条目。
+        """
+        norm = self._wall_lib_norm_path(file_path)
+        if not norm:
+            return None
+        aid = str(artwork_id or "").strip()
+        try:
+            pn = int(page_num) if page_num is not None else None
+        except (TypeError, ValueError):
+            pn = None
+        img_root_p = Path(img_root).resolve() if img_root is not None else None
+        wall_p = Path(wall_dir).resolve() if wall_dir is not None else None
+        rel = self._wall_lib_rel(norm, img_root_p)
+        canonical = norm
+        src_aid, src_pn = aid, pn
+        confirmed = False
+        if rel:
+            matches = self._wall_lib_pages_by_rel(rel)
+            if len(matches) == 1:
+                m = matches[0]
+                src_aid = str(m.get("artwork_id") or "")
+                src_pn = int(m.get("page_num"))
+                confirmed = True
+            elif len(matches) > 1:
+                # 同一路径对应多页: 来源不唯一, 只留路径身份
+                src_aid, src_pn = "", None
+            elif aid and pn is not None:
+                page = self._wall_lib_page(aid, pn)
+                if page:
+                    local = str(page.get("local_path") or "").replace("\\", "/").strip("/")
+                    if local:
+                        canonical = self._wall_lib_norm_path(
+                            (img_root_p / local) if img_root_p else local)
+                        rel = local
+                    src_aid = str(page.get("artwork_id") or "")
+                    src_pn = int(page.get("page_num"))
+                # 页行已不在时仍保留历史作品/页身份（缺失来源），避免旧路径各建一条
+                confirmed = True
+        elif aid and pn is not None:
+            # 路径不在图库根内: 历史作品/页若已迁移到图库路径, 跟随当前页
+            page = self._wall_lib_page(aid, pn)
+            if page:
+                local = str(page.get("local_path") or "").replace("\\", "/").strip("/")
+                if local:
+                    canonical = self._wall_lib_norm_path(
+                        (img_root_p / local) if img_root_p else local)
+                    rel = local
+                src_aid = str(page.get("artwork_id") or "")
+                src_pn = int(page.get("page_num"))
+            confirmed = True
+        source_key = (f"page:{src_aid}:{src_pn}"
+                      if confirmed and src_aid and src_pn is not None
+                      else f"path:{canonical.lower()}")
+        is_wall = False
+        if wall_p is not None and canonical:
+            try:
+                is_wall = Path(canonical).resolve().parent == wall_p
+            except OSError:
+                pass
+        return {
+            "source_key": source_key,
+            "source_kind": "library",
+            "source_artwork_id": src_aid,
+            "source_page_num": src_pn,
+            "source_rel": rel,
+            "source_path": canonical,
+            "is_wall_file": is_wall,
+            "source_confirmed": bool(confirmed),
+        }
+
+    def _wall_lib_upsert(self, src: dict, last_used_at: str = "") -> dict:
+        key = str(src.get("source_key") or "")
+        if not key:
+            raise ValueError("缺少来源身份")
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        used = str(last_used_at or "")
+        row = self.conn.execute(
+            "SELECT * FROM wallpaper_library_entries WHERE source_key=?",
+            (key,)).fetchone()
+        if row is None and key.startswith("page:"):
+            # 旧的 path 条目升级成可确认的页身份（页键未被占用时才升级）
+            cand = self.conn.execute(
+                "SELECT * FROM wallpaper_library_entries "
+                "WHERE source_key LIKE 'path:%' AND LOWER(source_path)=LOWER(?) "
+                "ORDER BY id LIMIT 1", (str(src.get("source_path") or ""),)).fetchone()
+            if cand is not None:
+                row = cand
+        if row is None and key.startswith("path:"):
+            # 同一路径已有页身份条目: 更新它的路径信息，不再建重复条目
+            row = self.conn.execute(
+                "SELECT * FROM wallpaper_library_entries "
+                "WHERE source_key LIKE 'page:%' AND LOWER(source_path)=LOWER(?) "
+                "ORDER BY id LIMIT 1", (str(src.get("source_path") or ""),)).fetchone()
+        if row is not None:
+            rid = int(row["id"])
+            old_key = str(row["source_key"] or "")
+            if old_key.startswith("page:") and key.startswith("path:"):
+                key = old_key
+            owner_mode = str(row["owner_mode"] or "inherit")
+            owner_aid = str(row["owner_artwork_id"] or "")
+            owner_pn = row["owner_page_num"]
+            if owner_mode == "inherit":
+                new_aid = str(src.get("source_artwork_id") or "")
+                if new_aid:
+                    owner_aid = new_aid
+                    owner_pn = src.get("source_page_num")
+            last = max(str(row["last_used_at"] or ""), used)
+            self.conn.execute(
+                "UPDATE wallpaper_library_entries SET source_key=?, source_artwork_id=?, "
+                "source_page_num=?, source_rel=?, source_path=?, last_used_at=?, "
+                "owner_artwork_id=?, owner_page_num=?, updated_at=?, "
+                "revision=revision+1 WHERE id=?",
+                (key, str(src.get("source_artwork_id") or ""), src.get("source_page_num"),
+                 str(src.get("source_rel") or ""), str(src.get("source_path") or ""),
+                 last, owner_aid, owner_pn, now, rid))
+        else:
+            cur = self.conn.execute(
+                "INSERT INTO wallpaper_library_entries(source_key, source_kind, "
+                "source_artwork_id, source_page_num, source_rel, source_path, last_used_at, "
+                "owner_mode, owner_artwork_id, owner_page_num, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,'inherit',?,?,?,?)",
+                (key, "library", str(src.get("source_artwork_id") or ""),
+                 src.get("source_page_num"), str(src.get("source_rel") or ""),
+                 str(src.get("source_path") or ""), used,
+                 str(src.get("source_artwork_id") or ""), src.get("source_page_num"),
+                 now, now))
+            rid = int(cur.lastrowid)
+        return dict(self.conn.execute(
+            "SELECT * FROM wallpaper_library_entries WHERE id=?", (rid,)).fetchone())
+
+    def upsert_library_wallpaper_entry(self, source: dict,
+                                       last_used_at: str = "") -> dict:
+        """登记/复用一条原图虚拟条目；保留收藏、分组、标签、名称与移除状态。"""
+        with self.conn:
+            return self._wall_lib_upsert(source, last_used_at)
+
+    def ensure_library_wallpaper_entry(self, artwork_id, page_num, file_path,
+                                       img_root=None, wall_dir=None,
+                                       last_used_at: str = "") -> "dict | None":
+        """直接使用图库原图时立即登记；壁纸夹内文件返回 None（走实体条目）。
+
+        用户主动重新加入时清除同来源的彻底移除墓碑，旧使用历史才可重新登记。
+        """
+        src = self.resolve_library_entry_source(
+            artwork_id, page_num, file_path, img_root=img_root, wall_dir=wall_dir)
+        if not src or src.get("is_wall_file"):
+            return None
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM wallpaper_library_entry_tombstones WHERE source_key=?",
+                (src["source_key"],))
+        return self.upsert_library_wallpaper_entry(src, last_used_at=last_used_at)
+
+    def backfill_library_wallpaper_entries(self, img_root=None, wall_dir=None,
+                                           limit: int = 5000) -> dict:
+        """把 wallpaper_usage 里的原图引用一次性补登记成虚拟条目（可重跑）。
+
+        使用记录表继续保留；本方法只负责条目身份与壁纸侧信息的持久化。
+        已移除条目只更新来源字段，不会重新出现在壁纸库。
+        """
+        usages = self.list_wallpaper_usage(limit=limit, include_backfilled=True)
+        stats = {"usage": len(usages), "created": 0, "updated": 0,
+                 "skipped": 0, "failed": 0}
+        tombstones = {str(r[0]) for r in self.conn.execute(
+            "SELECT source_key FROM wallpaper_library_entry_tombstones")}
+        with self.conn:
+            # 从旧到新处理, 让同一来源的最新路径覆盖旧路径；last_used_at 另取最大
+            for u in reversed(usages):
+                try:
+                    if str(u.get("source") or "") != "library":
+                        # 裁剪版/壁纸夹已有是实体文件，虚拟条目只收原图引用
+                        stats["skipped"] += 1
+                        continue
+                    src = self.resolve_library_entry_source(
+                        u.get("artwork_id"), u.get("page_num"), u.get("file_path"),
+                        img_root=img_root, wall_dir=wall_dir)
+                    if not src or src.get("is_wall_file"):
+                        stats["skipped"] += 1
+                        continue
+                    if src["source_key"] in tombstones:
+                        # 用户已彻底移除该来源, 旧使用历史不得复活
+                        stats["skipped"] += 1
+                        continue
+                    existed = self.conn.execute(
+                        "SELECT 1 FROM wallpaper_library_entries "
+                        "WHERE source_key=? OR LOWER(source_path)=LOWER(?) LIMIT 1",
+                        (src["source_key"], str(src.get("source_path") or ""))).fetchone()
+                    self._wall_lib_upsert(src, u.get("used_at") or "")
+                    if existed:
+                        stats["updated"] += 1
+                    else:
+                        stats["created"] += 1
+                except Exception:
+                    stats["failed"] += 1
+        return stats
+
+    def list_library_wallpaper_entries(self, include_removed: bool = False) -> "list[dict]":
+        where = "" if include_removed else "WHERE removed_at IS NULL "
+        rows = self.conn.execute(
+            "SELECT * FROM wallpaper_library_entries " + where +
+            "ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_library_wallpaper_entry(self, entry_id) -> "dict | None":
+        text = str(entry_id or "")
+        if text.startswith("lib:"):
+            text = text[4:]
+        try:
+            rid = int(text)
+        except (TypeError, ValueError):
+            return None
+        row = self.conn.execute(
+            "SELECT * FROM wallpaper_library_entries WHERE id=?", (rid,)).fetchone()
+        return dict(row) if row else None
+
+    def purge_library_wallpaper_entry(self, entry_id, reason: str = "彻底移除") -> bool:
+        """彻底移除引用记录, 同时按来源 key 留墓碑阻止旧历史复活。"""
+        row = self.get_library_wallpaper_entry(entry_id)
+        if row is None:
+            return False
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO wallpaper_library_entry_tombstones(source_key, removed_at, reason) "
+                "VALUES(?, datetime('now'), ?) ON CONFLICT(source_key) DO UPDATE SET "
+                "removed_at=excluded.removed_at, reason=excluded.reason",
+                (str(row["source_key"] or ""), reason))
+            self.conn.execute("DELETE FROM wallpaper_library_entries WHERE id=?",
+                              (int(row["id"]),))
+        return True
+
+    # 壁纸侧可编辑字段: 只落在虚拟条目表, source_* 与图库文件永不改写。
+    _WALL_LIB_EDITABLE = ("favorite", "labels_json", "group_id", "wallpaper_name",
+                          "owner_mode", "owner_artwork_id", "owner_page_num")
+
+    def update_library_wallpaper_entry(self, entry_id, values: dict,
+                                       expected_revision=None) -> dict:
+        """按条目 ID 更新壁纸侧信息；已移除条目拒绝，来源字段保持原样。
+
+        expected_revision 不为空时在同一 UPDATE 内比对并递增 revision；
+        旧快照命中 0 行即拒绝，避免同一秒内旧确认覆盖新编辑。
+        """
+        row = self.get_library_wallpaper_entry(entry_id)
+        if row is None:
+            raise ValueError("壁纸条目已失效，请刷新列表后重试")
+        if str(row.get("removed_at") or ""):
+            raise ValueError("该条目已移出壁纸库，请先从壁纸回收站恢复")
+        data = {k: v for k, v in (values or {}).items() if k in self._WALL_LIB_EDITABLE}
+        if not data:
+            raise ValueError("没有修改内容")
+        data["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sql = ("UPDATE wallpaper_library_entries SET "
+               + ",".join(k + "=?" for k in data)
+               + ", revision=revision+1 WHERE id=?")
+        params = [*data.values(), int(row["id"])]
+        if expected_revision is not None:
+            sql += " AND revision=?"
+            params.append(int(expected_revision))
+        with self.conn:
+            cur = self.conn.execute(sql, params)
+            if cur.rowcount != 1:
+                raise ValueError("壁纸条目已在其他操作中变化，请刷新后重试")
+        return dict(self.conn.execute(
+            "SELECT * FROM wallpaper_library_entries WHERE id=?",
+            (int(row["id"]),)).fetchone())
+
+
     def list_all_tags(self) -> list[dict]:
         """全部标签 + 各标签作品数 + 所属类别 (分类浏览/标签下拉用)。"""
         rows = self.conn.execute(

@@ -52,6 +52,17 @@ def register(app, server, notify):
             raise ValueError('请选择壁纸（每次最多 5000 张）')
         return list(dict.fromkeys(value))
 
+    def entry_ids(data):
+        value = data.get('entry_ids')
+        if not isinstance(value, list) or not 1 <= len(value) <= 5000 or any(not isinstance(x, str) for x in value):
+            raise ValueError('请选择壁纸条目（每次最多 5000 项）')
+        ids = list(dict.fromkeys(value))
+        for eid in ids:
+            prefix, _, tail = eid.partition(':')
+            if prefix not in ('file', 'lib') or not tail:
+                raise ValueError('条目 ID 无效：' + eid)
+        return ids
+
     def targets(data):
         if server._WALL_FILES.get('status') == 'scanning':
             raise ValueError('归属扫描进行中，请结束后再整理')
@@ -88,8 +99,13 @@ def register(app, server, notify):
     @endpoint
     def groups():
         with server._db() as db:
-            rows = db.conn.execute('SELECT g.id,g.name,COUNT(w.file_name) AS count FROM wallpaper_groups g '
-                                   'LEFT JOIN wallpaper_files w ON w.group_id=g.id GROUP BY g.id ORDER BY g.name').fetchall()
+            # 实体与原图虚拟条目共同计数; 已移除条目不计入筛选可见数
+            rows = db.conn.execute(
+                'SELECT g.id,g.name,'
+                '(SELECT COUNT(*) FROM wallpaper_files w WHERE w.group_id=g.id)'
+                '+(SELECT COUNT(*) FROM wallpaper_library_entries e '
+                '  WHERE e.group_id=g.id AND e.removed_at IS NULL) AS count '
+                'FROM wallpaper_groups g ORDER BY g.name').fetchall()
         return {'ok': True, 'items': [dict(r) for r in rows]}
 
     @app.post('/api/wallpaper/groups/save')
@@ -115,7 +131,12 @@ def register(app, server, notify):
     def group_delete():
         gid = body().get('id')
         with server._db() as db, db.conn:
+            # 同一事务解除两类条目, 否则原图会保留已删除的 group_id,
+            # 「未分组」筛选漏掉它们
             db.conn.execute('UPDATE wallpaper_files SET group_id=NULL WHERE group_id=?', (gid,))
+            db.conn.execute(
+                "UPDATE wallpaper_library_entries SET group_id=NULL, "
+                "updated_at=datetime('now'), revision=revision+1 WHERE group_id=?", (gid,))
             db.conn.execute('DELETE FROM wallpaper_groups WHERE id=?', (gid,))
         return {'ok': True}
 
@@ -162,47 +183,63 @@ def register(app, server, notify):
     def edit():
         data = body()
         files = targets(data)
-        values = {}
-        if 'favorite' in data:
-            if not isinstance(data['favorite'], bool):
-                raise ValueError('收藏状态无效')
-            values['favorite'] = int(data['favorite'])
-        if 'labels' in data:
-            labels = data['labels']
-            if not isinstance(labels, list) or len(labels) > 20 or any(not isinstance(x, str) or len(x) > 40 for x in labels):
-                raise ValueError('最多 20 个标记，每个最多 40 字')
-            values['labels_json'] = json.dumps(list(dict.fromkeys(x.strip() for x in labels if x.strip())), ensure_ascii=False)
         with server._db() as db:
-            if 'group_id' in data:
-                gid = data['group_id']
-                if gid is not None and type(gid) is not int:
-                    raise ValueError('分组无效')
-                if gid is not None and not db.conn.execute('SELECT 1 FROM wallpaper_groups WHERE id=?', (gid,)).fetchone():
-                    raise ValueError('分组不存在')
-                values['group_id'] = gid
-            if 'artwork_id' in data:
-                aid = str(data['artwork_id'] or '').strip()
-                if aid and not db.conn.execute('SELECT 1 FROM artworks WHERE artwork_id=? AND trashed_at IS NULL', (aid,)).fetchone():
-                    raise ValueError('所属作品不存在或已在回收站')
-                page = data.get('page_num') if aid else None
-                if page is not None and (type(page) is not int or not db.conn.execute(
-                        'SELECT 1 FROM pages WHERE artwork_id=? AND page_num=? AND trashed_at IS NULL', (aid, page)).fetchone()):
-                    raise ValueError('作品中不存在这张图片')
-                values.update(artwork_id=aid or None, page_num=page, match_kind='manual', confidence=1)
+            values, _lib_values = _edit_values(db.conn, data)
             if not values:
                 raise ValueError('没有修改内容')
-            with db.conn:
-                for name, _, _ in files:
-                    db.conn.execute('UPDATE wallpaper_files SET ' + ','.join(k + '=?' for k in values) + ' WHERE file_name=?',
-                                    (*values.values(), name))
+            _apply_file_edit(db, files, values)
         notify()
         return {'ok': True, 'updated': len(files),
                 'targets': [name for name, _, _ in files]}
 
-    @app.post('/api/wallpaper/files/rename')
-    @endpoint
-    def rename():
-        data = body()
+    def _edit_values(conn, data):
+        """校验通用整理字段；返回 (实体列值, 虚拟条目列值)。"""
+        values, lib = {}, {}
+        if 'favorite' in data:
+            if not isinstance(data['favorite'], bool):
+                raise ValueError('收藏状态无效')
+            values['favorite'] = int(data['favorite'])
+            lib['favorite'] = int(data['favorite'])
+        if 'labels' in data:
+            labels = data['labels']
+            if not isinstance(labels, list) or len(labels) > 20 or any(not isinstance(x, str) or len(x) > 40 for x in labels):
+                raise ValueError('最多 20 个壁纸标签，每个最多 40 字')
+            encoded = json.dumps(list(dict.fromkeys(x.strip() for x in labels if x.strip())), ensure_ascii=False)
+            values['labels_json'] = encoded
+            lib['labels_json'] = encoded
+        if 'group_id' in data:
+            gid = data['group_id']
+            if gid is not None and type(gid) is not int:
+                raise ValueError('分组无效')
+            if gid is not None and not conn.execute('SELECT 1 FROM wallpaper_groups WHERE id=?', (gid,)).fetchone():
+                raise ValueError('分组不存在')
+            values['group_id'] = gid
+            lib['group_id'] = gid
+        if 'artwork_id' in data:
+            aid = str(data['artwork_id'] or '').strip()
+            if aid and not conn.execute('SELECT 1 FROM artworks WHERE artwork_id=? AND trashed_at IS NULL', (aid,)).fetchone():
+                raise ValueError('所属作品不存在或已在回收站')
+            page = data.get('page_num') if aid else None
+            if page is not None and (type(page) is not int or not conn.execute(
+                    'SELECT 1 FROM pages WHERE artwork_id=? AND page_num=? AND trashed_at IS NULL', (aid, page)).fetchone()):
+                raise ValueError('作品中不存在这张图片')
+            values.update(artwork_id=aid or None, page_num=page, match_kind='manual', confidence=1)
+            if aid:
+                lib.update(owner_mode='manual', owner_artwork_id=aid, owner_page_num=page)
+            else:
+                lib.update(owner_mode='cleared', owner_artwork_id='', owner_page_num=None)
+        return values, lib
+
+    def _apply_file_edit_rows(db, files, values):
+        for name, _, _ in files:
+            db.conn.execute('UPDATE wallpaper_files SET ' + ','.join(k + '=?' for k in values) + ' WHERE file_name=?',
+                            (*values.values(), name))
+
+    def _apply_file_edit(db, files, values):
+        with db.conn:
+            _apply_file_edit_rows(db, files, values)
+
+    def _rename_file(data):
         files = targets(data)
         if len(files) != 1:
             raise ValueError('重命名每次选择一张壁纸')
@@ -216,7 +253,7 @@ def register(app, server, notify):
         if Path(new).suffix.lower() != source.suffix.lower():
             raise ValueError('重命名须保留原扩展名')
         if new == old:
-            return {'ok': True, 'name': old}
+            return {'ok': True, 'name': old, 'entry_id': 'file:' + old}
         dest = source.parent / new
         with server._db() as db:
             if dest.exists() or db.conn.execute('SELECT 1 FROM wallpaper_files WHERE file_name=? COLLATE NOCASE', (new,)).fetchone():
@@ -228,7 +265,244 @@ def register(app, server, notify):
             except Exception:
                 _copy_move(dest, source)
                 raise
-        return {'ok': True, 'name': new}
+        return {'ok': True, 'name': new, 'entry_id': 'file:' + new}
+
+    @app.post('/api/wallpaper/files/rename')
+    @endpoint
+    def rename():
+        return _rename_file(body())
+
+    @app.post('/api/wallpaper/entries/prepare')
+    @endpoint
+    def entries_prepare():
+        """按条目 ID 取统一身份: 实体复用文件内容校验, 虚拟记录来源与更新时间。"""
+        data = body()
+        ids = entry_ids(data)
+        file_names = [x[5:] for x in ids if x.startswith('file:')]
+        lib_ids = [x for x in ids if x.startswith('lib:')]
+        base = {str(t.get('entry_id') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        from core.wallpaper_trace import file_md5
+        out = {}
+        if file_names:
+            file_targets = [t for t in (data.get('targets') or [])
+                            if isinstance(t, dict)
+                            and (t.get('kind') == 'file'
+                                 or str(t.get('entry_id') or '').startswith('file:'))]
+            files = targets({'names': file_names, 'wall_dir': data.get('wall_dir'),
+                             'targets': file_targets})
+            for name, file, _row in files:
+                md5 = file_md5(file)
+                if not md5:
+                    raise ValueError(name + '：读不到文件内容')
+                item = dict(base.get('file:' + name) or base.get(name) or {})
+                item.update(entry_id='file:' + name, kind='file', name=name,
+                            path=str(file), content_md5=md5)
+                out['file:' + name] = item
+        if lib_ids:
+            with server._db() as db:
+                for eid in lib_ids:
+                    row = db.get_library_wallpaper_entry(eid)
+                    if row is None or str(row.get('removed_at') or ''):
+                        raise ValueError('壁纸条目已失效：' + eid)
+                    raw = str(row.get('source_path') or '')
+                    name = str(row.get('wallpaper_name') or '') or (Path(raw).name if raw else eid)
+                    item = dict(base.get(eid) or {})
+                    item.update(entry_id=eid, kind='library', name=name,
+                                source_key=str(row.get('source_key') or ''),
+                                source_artwork_id=str(row.get('source_artwork_id') or ''),
+                                source_page_num=row.get('source_page_num'),
+                                source_path=raw,
+                                updated_at=str(row.get('updated_at') or ''),
+                                revision=int(row.get('revision') or 0))
+                    out[eid] = item
+        return {'ok': True, 'targets': [out[eid] for eid in ids]}
+
+    @app.post('/api/wallpaper/entries/edit')
+    @endpoint
+    def entries_edit():
+        """统一整理入口: 实体写壁纸文件索引, 虚拟只写壁纸条目记录。"""
+        data = body()
+        ids = entry_ids(data)
+        file_names = [x[5:] for x in ids if x.startswith('file:')]
+        lib_ids = [x for x in ids if x.startswith('lib:')]
+        base = {str(t.get('entry_id') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        file_targets = [t for t in (data.get('targets') or [])
+                        if isinstance(t, dict)
+                        and (t.get('kind') == 'file'
+                             or str(t.get('entry_id') or '').startswith('file:'))]
+        files = targets({'names': file_names, 'wall_dir': data.get('wall_dir'),
+                         'targets': file_targets}) if file_names else []
+        with server._db() as db:
+            values, lib_values = _edit_values(db.conn, data)
+            if not values and not lib_values:
+                raise ValueError('没有修改内容')
+            checked = []
+            for eid in lib_ids:
+                row = db.get_library_wallpaper_entry(eid)
+                if row is None or str(row.get('removed_at') or ''):
+                    raise ValueError('壁纸条目已失效：' + eid)
+                known = base.get(eid) or {}
+                expected = known.get('revision')
+                if type(expected) is not int:
+                    raise ValueError('确认清单缺少条目版本，请刷新后重试：' + eid)
+                if known.get('source_key') and str(known.get('source_key')) != str(row.get('source_key') or ''):
+                    raise ValueError('壁纸条目来源已变化，请刷新后重试：' + eid)
+                checked.append((eid, int(row['id']), expected))
+            # 同一事务内先复核 revision 再写两类条目; 任一冲突整体回滚,
+            # 避免混合批量出现部分写入
+            with db.conn:
+                if files:
+                    _apply_file_edit_rows(db, files, values)
+                if lib_values:
+                    cols = list(lib_values)
+                    sql = ('UPDATE wallpaper_library_entries SET '
+                           + ','.join(k + '=?' for k in cols)
+                           + ", updated_at=datetime('now'), revision=revision+1 "
+                           + 'WHERE id=? AND revision=?')
+                    for eid, rid, expected in checked:
+                        cur = db.conn.execute(sql, (*lib_values.values(), rid, expected))
+                        if cur.rowcount != 1:
+                            raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试：' + eid)
+        notify()
+        return {'ok': True, 'updated': len(files) + len(lib_ids),
+                'files': [name for name, _, _ in files], 'library': lib_ids,
+                'targets': ids}
+
+    @app.post('/api/wallpaper/entries/rename')
+    @endpoint
+    def entries_rename():
+        """统一命名入口: 实体改名文件, 引用只改壁纸记录里的名称。"""
+        data = body()
+        ids = entry_ids(data)
+        if len(ids) != 1:
+            raise ValueError('重命名每次选择一项')
+        eid = ids[0]
+        if eid.startswith('file:'):
+            return _rename_file({'names': [eid[5:]], 'targets': data.get('targets'),
+                                 'wall_dir': data.get('wall_dir'),
+                                 'new_name': data.get('new_name')})
+        new = data.get('new_name')
+        if not isinstance(new, str) or not new.strip() or len(new.strip()) > 180 or re.search(r'[\x00-\x1f]', new):
+            raise ValueError('壁纸名称须为 1～180 个字符，且不含控制字符')
+        name = new.strip()
+        base = {str(t.get('entry_id') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        with server._db() as db:
+            row = db.get_library_wallpaper_entry(eid)
+            if row is None or str(row.get('removed_at') or ''):
+                raise ValueError('壁纸条目已失效：' + eid)
+            known = base.get(eid) or {}
+            expected = known.get('revision')
+            if type(expected) is not int:
+                raise ValueError('确认清单缺少条目版本，请刷新后重试')
+            with db.conn:
+                cur = db.conn.execute(
+                    "UPDATE wallpaper_library_entries SET wallpaper_name=?, "
+                    "updated_at=datetime('now'), revision=revision+1 "
+                    "WHERE id=? AND revision=?", (name, int(row['id']), expected))
+                if cur.rowcount != 1:
+                    raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试')
+        notify()
+        return {'ok': True, 'name': name, 'entry_id': eid}
+
+    @app.post('/api/wallpaper/entries/labels')
+    @endpoint
+    def entries_labels():
+        """壁纸标签: replace 单张整组保存, add/remove 批量只改指定词。"""
+        data = body()
+        ids = entry_ids(data)
+        mode = str(data.get('mode') or '')
+        if mode not in ('add', 'remove', 'replace'):
+            raise ValueError('壁纸标签操作无效')
+        raw = data.get('labels')
+        if not isinstance(raw, list) or any(not isinstance(x, str) for x in raw):
+            raise ValueError('壁纸标签格式无效')
+        # 先修剪/去重, 再按唯一有效标签检查长度与数量
+        new_labels = list(dict.fromkeys(x.strip() for x in raw if x.strip()))
+        if any(len(x) > 40 for x in new_labels):
+            raise ValueError('单个壁纸标签最多 40 字')
+        if len(new_labels) > 20:
+            raise ValueError('最多 20 个壁纸标签')
+        if mode == 'replace' and len(ids) != 1:
+            raise ValueError('整组替换每次只能选择一张壁纸')
+        if mode == 'add' and not new_labels:
+            raise ValueError('请输入要添加的壁纸标签')
+        if mode == 'remove' and not new_labels:
+            raise ValueError('请输入要移除的壁纸标签')
+        file_names = [x[5:] for x in ids if x.startswith('file:')]
+        lib_ids = [x for x in ids if x.startswith('lib:')]
+        base = {str(t.get('entry_id') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        file_targets = [t for t in (data.get('targets') or [])
+                        if isinstance(t, dict)
+                        and (t.get('kind') == 'file'
+                             or str(t.get('entry_id') or '').startswith('file:'))]
+        files = targets({'names': file_names, 'wall_dir': data.get('wall_dir'),
+                         'targets': file_targets}) if file_names else []
+
+        def merge_labels(current):
+            cur = [str(x) for x in (current or []) if str(x).strip()]
+            if mode == 'replace':
+                out = list(new_labels)
+            elif mode == 'add':
+                out = list(dict.fromkeys(cur + new_labels))
+            else:
+                drop = set(new_labels)
+                out = [x for x in cur if x not in drop]
+            if len(out) > 20:
+                raise ValueError('每张壁纸最多 20 个壁纸标签')
+            return out
+
+        with server._db() as db:
+            checked = []
+            for eid in lib_ids:
+                row = db.get_library_wallpaper_entry(eid)
+                if row is None or str(row.get('removed_at') or ''):
+                    raise ValueError('壁纸条目已失效或已移出：' + eid)
+                expected = (base.get(eid) or {}).get('revision')
+                if type(expected) is not int:
+                    raise ValueError('确认清单缺少条目版本，请刷新后重试：' + eid)
+                if int(row.get('revision') or 0) != expected:
+                    raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试：' + eid)
+                checked.append((eid, row, expected))
+            file_values = {}
+            for name, _, row in files:
+                try:
+                    cur = json.loads(row.get('labels_json') or '[]')
+                except Exception:
+                    cur = []
+                normalized = list(dict.fromkeys(str(x).strip() for x in cur if str(x).strip()))
+                merged = merge_labels(normalized)
+                if merged != normalized:
+                    file_values[name] = json.dumps(merged, ensure_ascii=False)
+            lib_values = {}
+            for eid, row, expected in checked:
+                try:
+                    cur = json.loads(row.get('labels_json') or '[]')
+                except Exception:
+                    cur = []
+                normalized = list(dict.fromkeys(str(x).strip() for x in cur if str(x).strip()))
+                merged = merge_labels(normalized)
+                if merged != normalized:
+                    lib_values[eid] = (json.dumps(merged, ensure_ascii=False),
+                                       int(row['id']), expected)
+            with db.conn:
+                for name, encoded in file_values.items():
+                    db.conn.execute(
+                        'UPDATE wallpaper_files SET labels_json=? WHERE file_name=?',
+                        (encoded, name))
+                for eid, (encoded, rid, expected) in lib_values.items():
+                    cur = db.conn.execute(
+                        "UPDATE wallpaper_library_entries SET labels_json=?, "
+                        "updated_at=datetime('now'), revision=revision+1 "
+                        "WHERE id=? AND revision=?", (encoded, rid, expected))
+                    if cur.rowcount != 1:
+                        raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试：' + eid)
+        notify()
+        return {'ok': True, 'updated': len(file_values) + len(lib_values),
+                'files': list(file_values), 'library': list(lib_values)}
 
     @app.post('/api/wallpaper/files/trash')
     @endpoint
@@ -237,9 +511,8 @@ def register(app, server, notify):
         with server._WALL_OP_LOCK:
             return _trash_body()
 
-    def _trash_body():
-        files = targets(body())
-        current_guard(files)
+    def _move_files_to_app_trash(files):
+        """实体文件移入应用回收站: 移动文件并写回收记录, 逐条返回失败原因。"""
         root = server._trash_root().resolve()
         done, failed = [], []
         with server._db() as db:
@@ -263,6 +536,12 @@ def register(app, server, notify):
                     done.append(name)
                 except Exception as exc:
                     failed.append(name + '：' + str(exc))
+        return done, failed
+
+    def _trash_body():
+        files = targets(body())
+        current_guard(files)
+        done, failed = _move_files_to_app_trash(files)
         notify()
         try:
             server.audit_log.record('delete', '移出壁纸库', f'{len(done)} 张壁纸移入应用回收站')
@@ -270,6 +549,74 @@ def register(app, server, notify):
             pass
         return {'ok': True, 'moved': len(done), 'targets': done,
                 'failed': failed}
+
+    @app.post('/api/wallpaper/entries/remove')
+    @endpoint
+    def entries_remove():
+        """统一移出: 实体进应用回收站, 原图引用只标记移除并保留可恢复记录。"""
+        # 与换图共用保护: 从读取当前壁纸到移出落地都在同一锁内
+        with server._WALL_OP_LOCK:
+            return _entries_remove_body()
+
+    def _entries_remove_body():
+        data = body()
+        ids = entry_ids(data)
+        file_names = [x[5:] for x in ids if x.startswith('file:')]
+        lib_ids = [x for x in ids if x.startswith('lib:')]
+        base = {str(t.get('entry_id') or ''): t for t in (data.get('targets') or [])
+                if isinstance(t, dict)}
+        file_targets = [t for t in (data.get('targets') or [])
+                        if isinstance(t, dict)
+                        and (t.get('kind') == 'file'
+                             or str(t.get('entry_id') or '').startswith('file:'))]
+        files = targets({'names': file_names, 'wall_dir': data.get('wall_dir'),
+                         'targets': file_targets}) if file_names else []
+        current_guard(files)
+        cur = server._wallpaper_file()
+        try:
+            cur_path = Path(cur).resolve() if cur is not None else None
+        except OSError:
+            cur_path = None
+        # 先按 revision 预检并核对当前桌面: 任何修改前阻止过期或当前目标
+        with server._db() as db:
+            checked = []
+            for eid in lib_ids:
+                row = db.get_library_wallpaper_entry(eid)
+                if row is None or str(row.get('removed_at') or ''):
+                    raise ValueError('壁纸条目已失效或已移出：' + eid)
+                sp = str(row.get('source_path') or '')
+                if cur_path is not None and sp:
+                    try:
+                        if Path(sp).resolve() == cur_path:
+                            raise ValueError('包含当前桌面壁纸：请先切换到另一张，再执行移出')
+                    except OSError:
+                        pass
+                known = base.get(eid) or {}
+                expected = known.get('revision')
+                if type(expected) is not int:
+                    raise ValueError('确认清单缺少条目版本，请刷新后重试：' + eid)
+                if int(row.get('revision') or 0) != expected:
+                    raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试：' + eid)
+                checked.append((eid, int(row['id']), expected))
+            with db.conn:
+                for eid, rid, expected in checked:
+                    cur = db.conn.execute(
+                        "UPDATE wallpaper_library_entries SET removed_at=datetime('now'), "
+                        "removed_reason='移出壁纸库', updated_at=datetime('now'), "
+                        "revision=revision+1 WHERE id=? AND revision=? AND removed_at IS NULL",
+                        (rid, expected))
+                    if cur.rowcount != 1:
+                        raise ValueError('壁纸条目已在其他操作中变化，请刷新后重试：' + eid)
+        done, failed = _move_files_to_app_trash(files) if files else ([], [])
+        notify()
+        try:
+            server.audit_log.record(
+                'delete', '移出壁纸库',
+                f'{len(done)} 个文件移入应用回收站，{len(lib_ids)} 个原图引用仅移除壁纸记录')
+        except OSError:
+            pass
+        return {'ok': True, 'moved': len(done), 'removed': len(lib_ids),
+                'targets': done, 'library': lib_ids, 'failed': failed}
 
     @app.get('/api/wallpaper/trash')
     @endpoint
@@ -283,7 +630,99 @@ def register(app, server, notify):
                 items.append({'id': row['id'], 'name': row['original_name'], 'trashed_at': row['trashed_at'],
                               'is_r18': work[0] if work else None, 'size': metadata.get('size', 0),
                               'thumb': '/api/local-img?root=trash&thumb=1&p=' + quote(row['trash_rel'], safe='')})
-        return {'ok': True, 'items': items}
+            groups = {int(r['id']): str(r['name'] or '')
+                      for r in db.conn.execute('SELECT id,name FROM wallpaper_groups')}
+            lib_rows = db.conn.execute(
+                "SELECT * FROM wallpaper_library_entries WHERE removed_at IS NOT NULL "
+                "ORDER BY removed_at DESC").fetchall()
+        try:
+            img_root = Path(server.paths.user_data(
+                server._config["paths"].get("img_subdir") or "img")).resolve()
+        except Exception:
+            img_root = None
+        lib_items = []
+        for e in lib_rows:
+            raw = str(e['source_path'] or '')
+            fp, exists, rel = None, False, ''
+            if raw:
+                try:
+                    fp = Path(raw).resolve()
+                    exists = fp.is_file()
+                    if exists and img_root is not None:
+                        rel = fp.relative_to(img_root).as_posix()
+                except (OSError, ValueError):
+                    rel = ''
+            status = 'ok' if (exists and rel) else ('missing' if not exists else 'outside')
+            try:
+                labels = [str(x) for x in json.loads(e['labels_json'] or '[]')]
+            except Exception:
+                labels = []
+            gid = e['group_id']
+            try:
+                gname = groups.get(int(gid), '') if gid is not None else ''
+            except (TypeError, ValueError):
+                gname = ''
+            try:
+                fsize = int(fp.stat().st_size) if exists and fp is not None else 0
+                ver = int(fp.stat().st_mtime) if exists and fp is not None else 0
+            except OSError:
+                fsize, ver, status = 0, 0, 'missing'
+            lib_items.append({
+                'entry_id': f"lib:{int(e['id'])}",
+                'name': str(e['wallpaper_name'] or '') or (fp.name if fp is not None else (
+                    Path(raw).name if raw else f"lib:{int(e['id'])}")),
+                'removed_at': str(e['removed_at'] or ''),
+                'removed_reason': str(e['removed_reason'] or ''),
+                'source_status': status,
+                'source_artwork_id': str(e['source_artwork_id'] or ''),
+                'favorite': bool(e['favorite']),
+                'labels': labels,
+                'group_id': gid,
+                'group_name': gname,
+                'owner_mode': str(e['owner_mode'] or 'inherit'),
+                'size': fsize,
+                'path': str(fp) if fp is not None else raw,
+                'thumb': ('/api/local-img?p=' + quote(rel, safe='') + '&thumb=1&_img_v=' + str(ver))
+                if status == 'ok' else '',
+            })
+        return {'ok': True, 'items': items, 'library_items': lib_items}
+
+    @app.post('/api/wallpaper/trash/library/<action>')
+    @endpoint
+    def trash_library_action(action):
+        """恢复或彻底移除原图引用记录; 图库源文件与作品数据保持原样。"""
+        if action not in ('restore', 'purge'):
+            raise ValueError('无效操作')
+        ids = entry_ids(body())
+        if any(not x.startswith('lib:') for x in ids):
+            raise ValueError('原图引用恢复只接受 lib: 条目')
+        done, failed = 0, []
+        with server._db() as db:
+            for eid in ids:
+                row = db.get_library_wallpaper_entry(eid)
+                if row is None or not str(row.get('removed_at') or ''):
+                    failed.append(eid + '：记录不存在或未移出'); continue
+                with db.conn:
+                    if action == 'purge':
+                        # 留来源墓碑, 重启/补登记时旧使用历史不复活
+                        if not db.purge_library_wallpaper_entry(eid, '彻底移除'):
+                            failed.append(eid + '：记录不存在或未移出'); continue
+                    else:
+                        db.conn.execute(
+                            "UPDATE wallpaper_library_entries SET removed_at=NULL, "
+                            "removed_reason='', updated_at=datetime('now'), "
+                            "revision=revision+1 WHERE id=? AND removed_at IS NOT NULL",
+                            (int(row['id']),))
+                done += 1
+        notify()
+        try:
+            server.audit_log.record(
+                'restore' if action == 'restore' else 'delete',
+                '恢复原图引用' if action == 'restore' else '移除原图引用记录',
+                f'{done} 项')
+        except OSError:
+            pass
+        return {'ok': True, 'done': done, 'failed': failed}
 
     @app.post('/api/wallpaper/trash/<action>')
     @endpoint
