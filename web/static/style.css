@@ -605,6 +605,8 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 .stats-rank-list { display: flex; flex-direction: column; gap: 2px; max-height: 150px; overflow: auto; }
 .stats-rank-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 5px 4px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
 .stats-rank-row:hover { background: #f2f6fb; }
+.stats-rank-row.is-static { cursor: default; }
+.stats-rank-row.is-static:hover { background: transparent; }
 .rank-no { flex: 0 0 20px; text-align: center; font-size: 11px; color: var(--muted); font-weight: 600; }
 .rank-no.top { color: #fff; background: var(--accent); border-radius: 999px; line-height: 18px; }
 .rank-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
@@ -619,6 +621,7 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 .bar-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-size: 13px; text-align: left; }
 .bar-row.is-clickable { cursor: pointer; }
 .bar-row.is-clickable:hover { background: #f2f6fb; }
+.bar-row.is-static { cursor: default; }
 .bar-label { flex: 0 0 108px; display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); font-size: 12px; white-space: nowrap; }
 .bar-label > span { overflow: hidden; text-overflow: ellipsis; }
 .bar-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }

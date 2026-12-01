@@ -2008,7 +2008,7 @@ const STATS_TAGS_PREVIEW = 24;
 let statsTagItems = [];
 let statsTagsExpanded = false;
 
-function statsBars(data, { key, countKey, colors, labels, kind }) {
+function statsBars(data, { key, countKey, colors, labels, kind, skipValues }) {
   const total = data.reduce((s, d) => s + (d[countKey] || 0), 0) || 1;
   return `<div class="bars-list">` + data.map(d => {
     const v = d[countKey] || 0;
@@ -2020,7 +2020,10 @@ function statsBars(data, { key, countKey, colors, labels, kind }) {
       `<span>${esc(lb)}</span></span>` +
       `<div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${c}"></div></div>` +
       `<span class="bar-num">${v}（${pct}%）</span>`;
-    if (!kind) return `<div class="bar-row">${inner}</div>`;
+    // skipValues: 该项与图库筛选口径对不上时不做成按钮, 避免点了跳空列表
+    if (!kind || (skipValues && skipValues.includes(k))) {
+      return `<div class="bar-row is-static">${inner}</div>`;
+    }
     return `<button type="button" class="bar-row is-clickable" data-stats-kind="${esc(kind)}"`
       + ` data-stats-value="${esc(k)}" title="在图库中筛选「${esc(lb)}」">${inner}</button>`;
   }).join('') + `</div>`;
@@ -2053,14 +2056,16 @@ function renderStatsTopAuthors(list) {
   const box = $('#stats-top-authors');
   if (!box) return;
   if (!list.length) { box.innerHTML = '<div class="hint">暂无数据</div>'; return; }
-  box.innerHTML = '<div class="stats-rank-list">' + list.map((a, i) => `
-    <button type="button" class="stats-rank-row" data-stats-kind="author"
-            data-stats-value="${esc(a.author_id)}" title="在图库中查看「${esc(a.name)}」的作品">
-      <span class="rank-no${i < 3 ? ' top' : ''}">${i + 1}</span>
-      <span class="rank-name">${esc(a.name)}</span>
-      <span class="rank-count">${a.count}</span>
-    </button>`).join('') + '</div>';
-  bindStatsJumps(box);
+  box.innerHTML = '<div class="stats-rank-list">' + list.map((a, i) => {
+    const name = esc(a.name || '未署名');
+    const aid = a.author_id == null ? '' : String(a.author_id);
+    const inner = `<span class="rank-no${i < 3 ? ' top' : ''}">${i + 1}</span>` +
+      `<span class="rank-name">${name}</span><span class="rank-count">${a.count}</span>`;
+    // 没有 author_id 的「未署名」条目无法按作者筛选, 不做成按钮以免点了没反应
+    if (!aid) return `<div class="stats-rank-row is-static">${inner}</div>`;
+    return `<button type="button" class="stats-rank-row" data-stats-kind="author"
+            data-stats-value="${esc(aid)}" title="在图库中查看「${name}」的作品">${inner}</button>`;
+  }).join('') + '</div>';
 }
 
 // 标签云: 按出现次数分三档字号/底色, 默认展示前 24 个
@@ -2079,7 +2084,6 @@ function renderStatsTags(list, expanded) {
       title="在图库中筛选标签「${esc(t.tag)}」">
       <span>${esc(t.tag)}</span><small>${t.count}</small></button>`;
   }).join('');
-  bindStatsJumps(box);
   const btn = $('#stats-tags-toggle');
   if (btn) {
     btn.hidden = statsTagItems.length <= STATS_TAGS_PREVIEW;
@@ -2125,9 +2129,16 @@ function statsJumpToLibrary(kind, value) {
   switchTab('library');
 }
 
-function bindStatsJumps(root) {
-  root.querySelectorAll('[data-stats-kind]').forEach(el => {
-    el.addEventListener('click', () => statsJumpToLibrary(el.dataset.statsKind, el.dataset.statsValue));
+// 统计项点击统一用事件委托: 分布条/画师榜/标签云都是动态重绘的,
+// 逐次绑定会漏（首版就漏了四个分布条）或重复绑定。
+function initStatsJumps() {
+  const page = $('#tab-stats');
+  if (!page || page.dataset.statsJumps === '1') return;
+  page.dataset.statsJumps = '1';
+  page.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-stats-kind]');
+    if (!el || !page.contains(el)) return;
+    statsJumpToLibrary(el.dataset.statsKind, el.dataset.statsValue);
   });
 }
 
@@ -2166,6 +2177,8 @@ async function loadStatsPage() {
     $('#stats-status').innerHTML = statsBars(a.status_dist || [], {
       key: 'status', countKey: 'count', labels: STATUS_LABELS, kind: 'status',
       colors: { alive: '#2ecc71', gone: '#95a5a6', unknown: '#f39c12' },
+      // 图库的「未知作者」筛的是作品无作者, 与这里「有作者但状态未核对」不是一回事
+      skipValues: ['unknown'],
     });
     $('#stats-type').innerHTML = statsBars(a.type_dist || [], {
       key: 'type', countKey: 'count', labels: STATS_TYPE_LABELS,
@@ -16049,6 +16062,7 @@ function bind() {
   initMobileFilterSheet();
   initSettingsCollapse();
   initStatsTagToggle();
+  initStatsJumps();
   initPwa();
   $$('#lib-view-toggle .view-btn').forEach(b => b.addEventListener('click', () => setLibView(b.dataset.view)));
   $$('#lib-data-toggle .view-btn').forEach(b => b.addEventListener('click', () => setLibDataView(b.dataset.view)));
