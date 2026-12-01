@@ -1,6 +1,6 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-01（源码前端 `20261201p`；`dist/vixiq` 与安装版 7810 仍为已发布的 `20261201o`，exe built_at 2026-12-01 16:52:39。本轮只交修复源码，发布待确认；GitHub 尚未推送）。
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-01（源码前端 `20261201p`；`dist/vixiq` 与安装版 7810 已同步为 `20261201p`，exe built_at 2026-12-01 17:55:17。已发布并推送 GitHub `dea39cd`）。
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
