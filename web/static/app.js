@@ -142,7 +142,7 @@ function cardPeekShow(card) {
     // 鼠标在抽屉里时保持当前展开 (抽屉可点击操作)
     if (cardPeekEl && cardPeekEl.contains(hit)) return cardPeekSrc;
     // 被顶栏 / 标签栏 / 吸顶菜单 / 底部导航 / 弹窗遮住 → 不响应
-    if (hit.closest('.topbar, .tabs, .management-toolbar, .mgmt-pull-hint, .m-nav, '
+    if (hit.closest('.topbar, .tabs, .management-toolbar, .m-nav, '
                    + '.m-sheet, .modal-mask, #lightbox')) return null;
     const card = hit.closest('#tab-library .work-card, #tab-wallpapers .wf-card');
     if (!card) return null;
@@ -796,11 +796,7 @@ function wallSyncScanChip() {
 }
 
 window.wallScanShowTask = function () {
-  const main = document.querySelector('main');
-  if (main && main.classList.contains('management-compact')) {
-    const toggle = document.querySelector('#tab-wallpapers .management-toggle');
-    if (toggle) toggle.click();
-  }
+  if (window.managementMenuExpand) window.managementMenuExpand();
   const area = $('#wf-scan-area');
   if (area) area.scrollIntoView({ block: 'center' });
 };
@@ -2148,9 +2144,12 @@ function renderAuthorsPagers() {
       <button class="btn ghost" onclick="goAuthorsPage(${authorsPage + 1})" ${authorsPage >= authorsPages ? 'disabled' : ''} title="下一页">›</button>
       <button class="btn ghost" onclick="goAuthorsPage(${authorsPages})" ${authorsPage >= authorsPages ? 'disabled' : ''} title="尾页">»</button>
   ` : '';
-  const html = `<div class="pager-inner"><span class="pager-total">${totalTxt}</span>${nav}</div>`;
-  $('#authors-pager-top').innerHTML = html;
-  $('#authors-pager-bottom').innerHTML = html;
+  const inner = `<span class="pager-total">${totalTxt}</span>${nav}`;
+  // 顶部只更新分页内容容器, 右端菜单按钮保持同一个 DOM (不丢焦点)
+  const top = document.querySelector('#authors-pager-top .pager-inner');
+  if (top) top.innerHTML = inner;
+  else $('#authors-pager-top').innerHTML = `<div class="pager-inner">${inner}</div>`;
+  $('#authors-pager-bottom').innerHTML = `<div class="pager-inner">${inner}</div>`;
 }
 
 function goAuthorsPage(n) {
@@ -2292,25 +2291,11 @@ function auToggleMenu(btn, menuId) {
   menu.hidden = !open;
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   _auMenuTrigger = open ? btn : null;
-  if (open && menuId === 'authors-more-menu') authorsPaintMoreToggle();
   if (open) {
     const first = menu.querySelector('button:not([disabled])');
     if (first) first.focus();
   }
 }
-
-function authorsPaintMoreToggle() {
-  const btn = $('#authors-more-toggle');
-  if (!btn) return;
-  const main = document.querySelector('main');
-  btn.textContent = main && main.classList.contains('management-compact') ? '展开菜单' : '收起菜单';
-}
-
-window.authorsMoreToggle = function () {
-  auCloseMenus();
-  const btn = document.querySelector('#tab-authors .management-primary .management-toggle');
-  if (btn) btn.click();
-};
 
 function initAuthorsToolbarLayout() {
   const bar = document.querySelector('#tab-authors .management-toolbar');
@@ -2321,7 +2306,6 @@ function initAuthorsToolbarLayout() {
   const sortWrap = bar.querySelector('.au-sort-wrap');
   const moreWrap = bar.querySelector('.au-more-wrap');
   const moreBtn = document.getElementById('authors-more-btn');
-  const collapseBtn = bar.querySelector('.management-toggle');
   const filterBtn = document.getElementById('authors-filter-btn');
   const filterMenu = document.getElementById('authors-filter-menu');
   const filterWrap = bar.querySelector('.au-filter-wrap');
@@ -2331,7 +2315,7 @@ function initAuthorsToolbarLayout() {
   const clearBtn = document.getElementById('authors-clear-filters');
   const dupesBtn = document.getElementById('authors-dupes-btn');
   const moreMenu = document.getElementById('authors-more-menu');
-  if (!primary || !filters || !sortWrap || !moreWrap || !moreBtn || !collapseBtn
+  if (!primary || !filters || !sortWrap || !moreWrap || !moreBtn
       || !filterBtn || !filterMenu || !filterWrap || !spacer || !status || !source
       || !clearBtn || !dupesBtn || !moreMenu) return;
 
@@ -2343,18 +2327,16 @@ function initAuthorsToolbarLayout() {
       filterMenu.append(status, source, clearBtn);
       moreMenu.insertBefore(dupesBtn, moreMenu.firstChild);
       moreBtn.hidden = false;
-      collapseBtn.hidden = true;
       filterBtn.hidden = false;
       filterWrap.hidden = false;
       spacer.hidden = true;
     } else {
-      primary.insertBefore(sortWrap, collapseBtn);
+      primary.appendChild(sortWrap);
       filters.insertBefore(status, spacer);
       filters.insertBefore(source, spacer);
       filters.insertBefore(clearBtn, spacer);
       filters.append(dupesBtn);
       moreBtn.hidden = true;
-      collapseBtn.hidden = false;
       filterBtn.hidden = true;
       filterWrap.hidden = true;
       spacer.hidden = false;
@@ -8609,8 +8591,7 @@ function flashLibCard(aid) {
 
 // ---- 图库分页栏 (顶部/底部同步渲染): 首页/上一页/页码输入/下一页/尾页 ----
 function renderLibPagers() {
-  const html = `<div class="pager-inner">
-    <span class="pager-total">共 ${libCounts.artworks} 个作品 · ${libCounts.images} 张图片</span>
+  const inner = `<span class="pager-total">共 ${libCounts.artworks} 个作品 · ${libCounts.images} 张图片</span>
       <button class="btn ghost" onclick="goLibPage(1)" ${libPage <= 1 ? 'disabled' : ''} title="首页">«</button>
       <button class="btn ghost" onclick="goLibPage(${libPage - 1})" ${libPage <= 1 ? 'disabled' : ''} title="上一页">‹</button>
       <span class="pager-info">第
@@ -8618,11 +8599,12 @@ function renderLibPagers() {
                onkeydown="if(event.key==='Enter')goLibPageFromInput(this)"> / ${libPages} 页
       </span>
       <button class="btn ghost" onclick="goLibPage(${libPage + 1})" ${libPage >= libPages ? 'disabled' : ''} title="下一页">›</button>
-      <button class="btn ghost" onclick="goLibPage(${libPages})" ${libPage >= libPages ? 'disabled' : ''} title="尾页">»</button>
-    </div>`;
-  // 顶部那条在吸顶工具栏内: 收起菜单后仍能看到总数与页码
-  $('#lib-pager-top').innerHTML = html;
-  $('#lib-pager-bottom').innerHTML = html;
+      <button class="btn ghost" onclick="goLibPage(${libPages})" ${libPage >= libPages ? 'disabled' : ''} title="尾页">»</button>`;
+  // 顶部只更新分页内容容器, 右端菜单按钮保持同一个 DOM (不丢焦点)
+  const top = document.querySelector('#lib-pager-top .pager-inner');
+  if (top) top.innerHTML = inner;
+  else $('#lib-pager-top').innerHTML = `<div class="pager-inner">${inner}</div>`;
+  $('#lib-pager-bottom').innerHTML = `<div class="pager-inner">${inner}</div>`;
 }
 
 function goLibPage(n) {
@@ -8934,7 +8916,7 @@ const TAGWS = {
   order: 'desc', items: [], total: 0, pages: 1, selected: new Set(),
   onlySelected: false, panel: null, status: '', statusErr: false,
   showSettings: false, folderDraft: {}, nameDraft: {}, newCatDraft: false,
-  newCatName: '', busy: false,
+  newCatName: '', busy: false, apply: null,
   searchTimer: null,
 };
 
@@ -8983,6 +8965,7 @@ async function openTagCategoryManager() {
   TAGWS.newCatDraft = false;
   TAGWS.newCatName = '';
   TAGWS.busy = false;
+  TAGWS.apply = null;
   openLibModal('🏷️ 标签管理', `
     <div class="tagws" id="tagws">
       <nav class="tagws-nav" id="tagws-nav" aria-label="标签类别"></nav>
@@ -9214,11 +9197,13 @@ function tagwsEditorError(message) {
 function tagwsRenderSettings() {
   const box = $('#tagws-settings');
   if (!box) return;
+  if (TAGWS.apply) { tagwsRenderApply(); return; }
   const rows = TAGWS.cats.map((c, i) => {
     const draft = TAGWS.folderDraft[c.category_id] !== undefined
       ? TAGWS.folderDraft[c.category_id] : (c.dir_name || '');
     const nameDraft = TAGWS.nameDraft[c.category_id] !== undefined
       ? TAGWS.nameDraft[c.category_id] : c.name;
+    const bound = c.status === 'active' && !!c.dir_name;
     return `<div class="tagws-setting" data-cid="${esc(c.category_id)}">
       <label class="tagws-field-label">显示名<input class="tagws-field tagws-cat-name"
         value="${esc(nameDraft)}" maxlength="24"></label>
@@ -9226,6 +9211,9 @@ function tagwsRenderSettings() {
         <output class="tagws-folder-display">${esc(draft || '未绑定')}</output>
         <div class="tagws-action-group">
           <button type="button" class="btn ghost" data-tw="pickFolder" ${TAGWS.busy ? 'disabled' : ''}>${draft ? '更换文件夹' : '选择文件夹'}</button>
+          ${bound ? `<button type="button" class="btn ghost" data-tw="applyPreview"
+            ${TAGWS.busy ? 'disabled' : ''}
+            title="按已保存的绑定预览该类别存量作品的源/目标/冲突">预览应用目录</button>` : ''}
           ${draft ? '<button type="button" class="tagws-link" data-tw="unbindFolder">解除绑定</button>' : ''}
         </div></div>
       <div class="tagws-setting-actions">
@@ -9243,7 +9231,7 @@ function tagwsRenderSettings() {
         <button type="button" class="btn ghost" data-tw="backToTags">返回标签</button>
       </div>
     </div>
-    <p class="tagws-note">命中多个已绑定文件夹的类别时，按以下顺序取第一个。保存只修改分区规则，不移动文件。</p>
+    <p class="tagws-note">命中多个已绑定文件夹的类别时，按以下顺序取第一个。保存只修改分区规则，不移动文件；「预览应用目录」才会列出并移动存量作品。</p>
     ${TAGWS.newCatDraft ? `<div class="tagws-setting tagws-new-cat">
       <label class="tagws-field-label">新类别名称<input id="tagws-new-cat-name" class="tagws-field" maxlength="24" placeholder="例如：题材" value="${esc(TAGWS.newCatName || '')}"></label>
       <div class="tagws-setting-actions"><button type="button" class="btn" data-tw="createCategory">创建</button>
@@ -9252,6 +9240,284 @@ function tagwsRenderSettings() {
     ${rows}
     <p class="tagws-note">「未分类」自动收纳没有类别的标签。</p>
     <p class="tagws-feedback${TAGWS.statusErr ? ' is-err' : ''}" id="tagws-settings-status" role="status" ${TAGWS.status ? '' : 'hidden'}>${esc(TAGWS.status)}</p>`;
+}
+
+const TAGWS_APPLY_LABEL = {
+  move: '待移动', already: '已在目标', other: '应归其他类',
+  pending: '待处理', conflict: '冲突',
+};
+
+function tagwsApplySelectedCount() {
+  const a = TAGWS.apply;
+  if (!a) return 0;
+  return (a.items || []).filter(
+    x => x.status === 'move' && a.selected.has(x.artwork_id)).length;
+}
+
+function tagwsApplySyncSelection() {
+  const a = TAGWS.apply;
+  if (!a) return;
+  const total = (a.items || []).filter(x => x.status === 'move').length;
+  const n = tagwsApplySelectedCount();
+  document.querySelectorAll('[data-apply-aid]').forEach(cb => {
+    cb.checked = a.selected.has(cb.dataset.applyAid);
+  });
+  const all = $('#tagws-apply-all');
+  if (all) {
+    all.checked = total > 0 && n === total;
+    all.indeterminate = n > 0 && n < total;
+    all.disabled = !total;
+  }
+  const cnt = $('#tagws-apply-count');
+  if (cnt) cnt.textContent = `已选 ${n} / ${total}`;
+  const btn = $('#tagws-apply-run');
+  if (btn) {
+    btn.disabled = !n;
+    btn.textContent = `确认移动（${n} 个作品）`;
+  }
+}
+
+function tagwsApplyResultHtml(r) {
+  const a = TAGWS.apply || {};
+  const titleOf = id => {
+    const it = (a.items || []).find(x => String(x.artwork_id) === String(id));
+    return it ? it.title : id;
+  };
+  const list = (arr, fmt) => (arr || []).map(fmt).join('');
+  const completed = list(r.completed, x =>
+    `<li>#${esc(x.artwork_id)} ${esc(titleOf(x.artwork_id))}：${esc(x.old || '（根目录）')} → ${esc(x.new || '')}</li>`);
+  const failed = list(r.failed, x =>
+    `<li>#${esc(x.artwork_id)} ${esc(titleOf(x.artwork_id))}：${esc(x.reason || '失败')}`
+    + `${x.record_error ? `（未恢复记录写入失败：${esc(x.record_error)}）` : ''}</li>`);
+  const stale = list(r.stale, x =>
+    `<li>#${esc(x.artwork_id)} ${esc(titleOf(x.artwork_id))}：${esc(x.reason || '需重新预览')}</li>`);
+  const unrec = list(r.unrecovered, x =>
+    `<li>#${esc(x.artwork_id)}：${esc((x.old || []).join('、') || '（根目录）')} → ${esc(x.new || '')} · ${esc(x.status || '')}`
+    + ` · 数据库${x.db_ok ? '已恢复' : '未恢复'} / 文件${x.files_ok ? '已恢复' : '未恢复'}`
+    + ` · ${esc(x.error || '')}</li>`);
+  return `<div class="tagws-apply-result">
+    <p class="tagws-apply-sum">已移动 <b>${Number(r.moved) || 0}</b> 个作品 / <b>${Number(r.moved_files) || 0}</b> 张。
+      跳过 <b>${(r.stale || []).length}</b> · 失败 <b>${(r.failed || []).length}</b>
+      ${(r.unrecovered || []).length ? `<span class="err-text">· 无法回退 <b>${r.unrecovered.length}</b></span>` : ''}</p>
+    ${completed ? `<details open><summary>已完成（${r.completed.length}）</summary><ul>${completed}</ul></details>` : ''}
+    ${failed ? `<details open><summary>失败（${r.failed.length}）</summary><ul>${failed}</ul></details>` : ''}
+    ${stale ? `<details><summary>需重新预览（${r.stale.length}）</summary><ul>${stale}</ul></details>` : ''}
+    ${unrec ? `<details open><summary class="err-text">无法自动回退（${r.unrecovered.length}）</summary>
+      <p class="tagws-note">已持久记录原址/新址/状态，请按原址核对后再重新预览，切勿重复覆盖。</p><ul>${unrec}</ul></details>` : ''}
+    <div class="tagws-action-group">
+      <button type="button" class="btn" data-tw="applyRepreview">重新预览</button>
+      <button type="button" class="btn ghost" data-tw="applyBack">返回类别设置</button>
+    </div>
+  </div>`;
+}
+
+function tagwsApplyPreviewHtml(a) {
+  const sc = a.scope || {};
+  const ct = a.counts || {};
+  const moveCount = Number(ct.move) || 0;
+  const n = tagwsApplySelectedCount();
+  const rows = (a.items || []).map(it => {
+    const checked = a.selected.has(it.artwork_id);
+    const detailFiles = (it.files || []).map(f =>
+      `<li>${esc(f.from)} → ${esc(f.to || f.from)}</li>`).join('');
+    return `<div class="tagws-apply-row is-${esc(it.status)}">
+      <label class="tagws-check"><input type="checkbox" data-apply-aid="${esc(it.artwork_id)}"
+        ${it.status === 'move' ? '' : 'disabled'} ${checked ? 'checked' : ''}></label>
+      <div class="tagws-apply-main">
+        <div class="tagws-apply-title"><b>${esc(it.title)}</b>
+          <span class="tagws-apply-id">#${esc(it.artwork_id)}</span>
+          ${it.author_name ? `<span>${esc(it.author_name)}</span>` : ''}
+          <span class="tagws-apply-badge ${esc(it.status)}">${esc(TAGWS_APPLY_LABEL[it.status] || it.status)}</span></div>
+        <div class="tagws-apply-meta">${Number(it.image_count) || 0} 张 · ${fmtSize(Number(it.bytes) || 0)}
+          · 命中：${esc((it.matched_tags || []).join('、') || '—')} · 优先级 ${Number(it.sort_order) || 0}</div>
+        <details class="tagws-apply-detail"><summary>源 / 目标 / 原因</summary>
+          <div>源：${esc((it.source_dirs || []).map(x => x || '（图库根目录）').join('、') || '—')}</div>
+          <div>目标：${esc(it.target || '—')}</div>
+          <div>胜出类别：${esc(it.winner_name || it.winner_category_id || '—')}
+            ${it.winner_category_id && it.winner_category_id !== a.cid ? `（${esc(it.winner_category_id)}）` : ''}</div>
+          <div>原因：${esc(it.reason || '')}</div>
+          ${detailFiles ? `<ul>${detailFiles}</ul>` : ''}
+        </details>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="tagws-apply-sum">
+      <span>范围 <b>${Number(sc.candidates) || 0}</b> 个作品</span>
+      <span>待移动 <b>${moveCount}</b> 个 / <b>${Number(sc.images) || 0}</b> 张 / ${fmtSize(Number(sc.bytes) || 0)}</span>
+      <span>已在目标 ${Number(ct.already) || 0} · 应归其他类 ${Number(ct.other) || 0}
+        · 待处理 ${Number(ct.pending) || 0} · 冲突 ${Number(ct.conflict) || 0}</span>
+    </div>
+    ${a.error ? `<p class="tagws-feedback is-err">${esc(a.error)}</p>` : ''}
+    <div class="tagws-apply-list">${rows || '<div class="tagws-empty">这个类别还没有已入库作品</div>'}</div>
+    <div class="tagws-apply-actions">
+      <label class="tagws-check"><input type="checkbox" id="tagws-apply-all"
+        ${moveCount && n === moveCount ? 'checked' : ''} ${moveCount ? '' : 'disabled'}> 全选可移动</label>
+      <span id="tagws-apply-count">已选 ${n} / ${moveCount}</span>
+      <button type="button" class="btn accent" id="tagws-apply-run" data-tw="applyRun"
+        ${n ? '' : 'disabled'}>确认移动（${n} 个作品）</button>
+      <button type="button" class="btn ghost" data-tw="applyBack">返回类别设置</button>
+    </div>
+    ${moveCount ? '' : '<p class="tagws-note">没有可执行的移动项；无绑定或未命中的作品会继续留原址。</p>'}`;
+}
+
+function tagwsRenderApply() {
+  const box = $('#tagws-settings');
+  const a = TAGWS.apply;
+  if (!box || !a) return;
+  let body = '';
+  if (a.loading) {
+    body = opProgressHtml('tagws-apply-loading', {
+      mode: 'flow', text: '正在读取类别作品与目标目录…' }) +
+      '<p class="tagws-note">预览只计算，不移动任何文件。</p>';
+  } else if (a.phase === 'running') {
+    body = '<div id="tagws-apply-progress"></div>'
+      + '<div id="tagws-apply-note" class="tagws-apply-note" role="status"></div>';
+  } else if (a.phase === 'done' && a.result) {
+    body = tagwsApplyResultHtml(a.result);
+  } else {
+    body = tagwsApplyPreviewHtml(a);
+  }
+  box.innerHTML = `<div class="tagws-settings-head">
+      <h3>应用目录 · ${esc(a.name || '')}</h3>
+      <div class="tagws-action-group">
+        <button type="button" class="btn ghost" data-tw="applyBack"
+          ${a.phase === 'running' ? 'disabled' : ''}>返回类别设置</button>
+      </div>
+    </div>
+    <p class="tagws-note">当前绑定：${esc(a.dir || '未绑定')}。保存绑定只写规则；勾选确认后才移动存量作品。</p>
+    ${body}`;
+  tagwsApplySyncSelection();
+}
+
+async function tagwsApplyPreview(cid) {
+  const c = TAGWS.cats.find(x => x.category_id === cid);
+  if (!c) return;
+  if (c.status !== 'active') {
+    tagwsStatus('该类别已停用，不能应用目录', true);
+    return;
+  }
+  if (!c.dir_name) {
+    tagwsStatus('该类别还没有绑定文件夹', true);
+    return;
+  }
+  const draft = TAGWS.folderDraft[cid] !== undefined
+    ? TAGWS.folderDraft[cid] : (c.dir_name || '');
+  if (draft !== (c.dir_name || '')) {
+    tagwsStatus('绑定目录有未保存修改，请先保存再预览应用目录', true);
+    return;
+  }
+  TAGWS.apply = { cid, name: c.name, dir: c.dir_name, loading: true,
+    phase: 'preview', error: '', items: [], counts: {}, scope: {},
+    selected: new Set(), result: null };
+  TAGWS.status = '';
+  TAGWS.statusErr = false;
+  tagwsRenderSettings();
+  try {
+    const r = await api('/api/tags/categories/' + encodeURIComponent(cid)
+      + '/apply/preview', { method: 'POST' });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '预览失败');
+    const a = TAGWS.apply;
+    if (!a || a.cid !== cid) return;
+    a.loading = false;
+    a.items = r.items || [];
+    a.counts = r.counts || {};
+    a.scope = r.scope || {};
+    a.category = r.category || {};
+    a.selected = new Set(a.items.filter(x => x.status === 'move')
+      .map(x => x.artwork_id));
+  } catch (e) {
+    const a = TAGWS.apply;
+    if (!a || a.cid !== cid) return;
+    a.loading = false;
+    a.error = e.message || String(e);
+  }
+  tagwsRenderSettings();
+}
+
+async function tagwsApplyRun() {
+  const a = TAGWS.apply;
+  if (!a || a.phase === 'running') return;
+  const items = (a.items || []).filter(
+    x => x.status === 'move' && a.selected.has(x.artwork_id));
+  if (!items.length) return;
+  const ids = items.map(x => x.artwork_id);
+  const expected = items.map(x => ({
+    artwork_id: x.artwork_id, target: x.target,
+    winner_category_id: x.winner_category_id,
+    category_dir: x.category_dir, sort_order: x.sort_order,
+    matched_tag_ids: x.matched_tag_ids || [],
+    files: (x.files || []).map(f => ({
+      page_num: f.page_num, from: f.from, to: f.to,
+      size: f.size, mtime_ns: f.mtime_ns, md5: f.md5,
+    })),
+  }));
+  const cid = a.cid;
+  a.phase = 'running';
+  a.error = '';
+  a.result = null;
+  tagwsRenderSettings();
+  let jobId = null;
+  await runWithProgress({
+    key: 'tag-cat-apply', mode: 'task', host: '#tagws-apply-progress',
+    flowId: 'tagws-apply-flow', countId: 'tagws-apply-count',
+    note: 'tagws-apply-note', noteCurrent: true,
+    label: '应用目录', unit: '个作品',
+    scanText: '正在核对作品与目标目录…',
+    countText: (done, total) => total
+      ? `已处理 ${done}／${total} 个作品` : '正在准备…',
+    task: {
+      start: async () => {
+        const r = await api('/api/tags/categories/' + encodeURIComponent(cid)
+          + '/apply/job', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ artwork_ids: ids, expected }),
+        });
+        if (!r || r.status !== 'ok') {
+          throw new Error((r && r.message) || '启动失败');
+        }
+        jobId = r.job_id;
+        return Object.assign({}, r, { state: 'running', stage: '准备应用目录' });
+      },
+      read: () => opFetchJson('/api/tags/categories/' + encodeURIComponent(cid)
+        + '/apply/job/' + encodeURIComponent(jobId), 5000),
+      idOf: () => jobId,
+      snapshotOf: r => r,
+      intervalMs: 600,
+      map: {
+        running: s => s.state === 'running',
+        error: s => s.state === 'error' ? (s.error || '执行失败') : '',
+        result: s => s.result,
+        stage: s => s.stage || '应用目录',
+        done: s => s.done || 0,
+        total: s => s.total || 0,
+        current: s => s.current || '',
+      },
+    },
+    onDone: res => {
+      const cur = TAGWS.apply;
+      if (!cur || cur.cid !== cid) return;
+      cur.phase = 'done';
+      cur.result = res || {};
+      cur.error = '';
+      cur.selected = new Set();
+      tagwsRenderSettings();
+      try { loadLibrary(); loadStats(); } catch (e) {}
+    },
+    onError: err => {
+      const cur = TAGWS.apply;
+      if (!cur || cur.cid !== cid) return;
+      cur.phase = 'preview';
+      cur.error = err.message || String(err);
+      tagwsRenderSettings();
+    },
+  });
+}
+
+function tagwsApplyBack() {
+  TAGWS.apply = null;
+  TAGWS.status = '';
+  TAGWS.statusErr = false;
+  tagwsRenderAll();
 }
 
 async function tagwsSetView(view) {
@@ -9291,6 +9557,24 @@ function tagwsOnInput(e) {
 function tagwsOnChange(e) {
   const cb = e.target;
   if (!cb) return;
+  if (cb.id === 'tagws-apply-all') {
+    const a = TAGWS.apply;
+    if (!a) return;
+    a.selected = new Set(cb.checked
+      ? (a.items || []).filter(x => x.status === 'move').map(x => x.artwork_id)
+      : []);
+    tagwsApplySyncSelection();
+    return;
+  }
+  if (cb.matches('[data-apply-aid]')) {
+    const a = TAGWS.apply;
+    if (!a) return;
+    const id = cb.dataset.applyAid;
+    if (cb.checked) a.selected.add(id);
+    else a.selected.delete(id);
+    tagwsApplySyncSelection();
+    return;
+  }
   if (cb.id === 'tagws-page-check') {
     for (const t of TAGWS.items) {
       if (cb.checked) TAGWS.selected.add(t.tag_id);
@@ -9360,6 +9644,16 @@ async function tagwsOnClick(e) {
   }
   if (act === 'disable') { await tagwsSetStatus('disable'); return; }
   if (act === 'settings') { TAGWS.showSettings = true; tagwsRenderAll(); return; }
+  if (act === 'applyPreview') {
+    await tagwsApplyPreview(el.closest('[data-cid]')?.dataset.cid);
+    return;
+  }
+  if (act === 'applyBack') { tagwsApplyBack(); return; }
+  if (act === 'applyRepreview') {
+    await tagwsApplyPreview(TAGWS.apply?.cid);
+    return;
+  }
+  if (act === 'applyRun') { await tagwsApplyRun(); return; }
   if (act === 'backToTags') {
     TAGWS.showSettings = false;
     TAGWS.status = '';
@@ -9367,6 +9661,7 @@ async function tagwsOnClick(e) {
     TAGWS.nameDraft = {};
     TAGWS.newCatDraft = false;
     TAGWS.newCatName = '';
+    TAGWS.apply = null;
     tagwsRenderAll();
     return;
   }
@@ -11256,6 +11551,90 @@ async function openBatchEdit() {
   makeEditAuthorCombo($('#be-author'), $('#be-author-combo'));
 }
 
+const BATCH_PLACE_LABELS = {
+  moved: '已归位', already: '无需搬动', not_downloaded: '仅登记变更',
+  skipped: '跳过', failed: '失败', unrecovered: '未恢复', unchanged: '未变化',
+  reclaimed: '已回收', stale: '状态变化',
+};
+
+function renderBatchPlacementResult(r, reqBody) {
+  const p = r.placement || {};
+  const items = (p.items || []).filter(it => it.status !== 'unchanged');
+  const c = p.counts || {};
+  const retryItems = items
+    .filter(it => ['failed', 'skipped'].includes(it.status) && it.retry)
+    .map(it => ({
+      artwork_id: it.artwork_id,
+      expected_author_id: it.retry.expected_author_id,
+      targets: it.retry.targets || [],
+      pages: it.retry.pages || [],
+    }));
+  window.__batchPlacementRetry = retryItems.length
+    ? { ids: retryItems.map(x => x.artwork_id), items: retryItems,
+        author_id: p.author_id || (reqBody && reqBody.author_id) || '' }
+    : null;
+  const summary = `作者更新 ${p.author_updated || 0} · 已归位 ${c.moved || 0}`
+    + ` · 无需搬动 ${c.already || 0} · 仅登记 ${c.not_downloaded || 0}`
+    + ` · 跳过 ${c.skipped || 0} · 已回收 ${c.reclaimed || 0}`
+    + ` · 状态变化 ${c.stale || 0}`
+    + ` · 失败 ${(c.failed || 0) + (c.unrecovered || 0)}`;
+  const rows = items.map(it => {
+    const label = BATCH_PLACE_LABELS[it.status] || it.status;
+    const meta = `作品 ${esc(it.artwork_id)} · 本地文件 ${it.files || 0}`
+      + ` · ${it.author_saved ? '作者已更新' : '作者未变更'}`
+      + (it.moved ? ` · 已搬 ${it.moved}` : '');
+    const targets = (it.targets || []).map(t => `<div>目标：${esc(t)}</div>`).join('');
+    return `<div class="be-place-item">`
+      + `<div class="be-place-head"><strong>${esc(it.title || it.artwork_id)}</strong>`
+      + `<span class="be-place-badge is-${esc(it.status)}">${esc(label)}</span></div>`
+      + `<div class="be-place-meta">${esc(meta)}</div>`
+      + (it.reason ? `<div class="be-place-reason">${esc(it.reason)}</div>` : '')
+      + (targets ? `<div class="be-place-target">${targets}</div>` : '')
+      + `</div>`;
+  }).join('');
+  const html = `<div class="hint be-place-summary">作者归位：${esc(summary)}</div>`
+    + (rows ? `<div class="be-place-list">${rows}</div>`
+            : `<div class="hint">作者未变化，无需归位。</div>`)
+    + `<div class="modal-actions">`
+    + (retryItems.length
+        ? `<button class="btn" id="be-place-retry" onclick="batchPlacementRetry()">重试失败项 (${retryItems.length})</button>`
+        : '')
+    + `<button class="btn accent" onclick="batchPlacementDone()">完成</button></div>`;
+  openLibModal(`✏️ 编辑 · 作者归位结果${r.name ? '（' + r.name + '）' : ''}`, html);
+}
+
+window.batchPlacementDone = function () {
+  libSelected.clear();
+  closeLibModal();
+  loadLibrary(); loadStats(); loadLibFacets();
+};
+
+window.batchPlacementRetry = async function () {
+  const st = window.__batchPlacementRetry;
+  if (!st || !st.ids.length) return;
+  const body = { ids: st.ids, author_id: st.author_id,
+    retry_placement: true, expected_items: st.items };
+  let placement = null;
+  await runWithProgress({
+    key: 'batch-edit-place-retry', host: '#op-progress-host', label: '作者归位重试', unit: '个',
+    scanText: '正在重试归位…',
+    request: {
+      run: async () => {
+        placement = await api('/api/library/batch-update', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        return { n: st.ids.length };
+      },
+      timeout: 180000,
+    },
+    onDone: () => {},
+    onError: (e) => toast('归位重试失败: ' + e.message, 'err'),
+  });
+  if (placement && placement.placement) renderBatchPlacementResult(placement, body);
+  else if (placement) { toast(`已重试 ${st.ids.length} 个作品`, 'ok'); batchPlacementDone(); }
+};
+
 window.saveBatchEdit = async function () {
   // 图片视图: 选中的是「张」, 归并为所属作品 ID (去重) 后再提交作品级修改
   const ids = libDataView === 'image'
@@ -11273,26 +11652,36 @@ window.saveBatchEdit = async function () {
     body.tags = $('#be-tags').value.split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
   }
   if (Object.keys(body).length <= 1) { toast('请至少勾选一个要修改的字段', 'err'); return; }
+  let placement = null;
   const submit = async (b) => {
-    const r = await api('/api/library/batch-update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+    const r = await api('/api/library/batch-update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(b),
+    });
     if (r && r.status === 'conflict') {
-      askAuthorConflict(r.conflicts || [], b, submit);
-      return;
+      askAuthorConflict(r.conflicts || [], b, async (b2) => {
+        const rr = await submit(b2);
+        if (rr && rr.placement) renderBatchPlacementResult(rr, b2);
+      });
+      return null;
     }
+    if (r && r.placement && (r.placement.items || []).length) return r;
     toast(`已更新 ${r.updated} 个作品 ✓${r.name ? '（作者：' + r.name + '）' : ''}`, 'ok');
     libSelected.clear();    // 批量操作完成后清空选择 (避免残留勾选误导后续操作)
     closeLibModal(); loadLibrary(); loadStats(); loadLibFacets();
+    return null;
   };
   await runWithProgress({
     key: 'batch-edit', host: '#op-progress-host', label: '批量编辑', unit: '个',
     scanText: '正在更新作品…',
     request: {
-      run: async () => { await submit(body); return { n: ids.length }; },
+      run: async () => { placement = await submit(body); return { n: ids.length }; },
       timeout: 180000,
     },
     onDone: () => {},
     onError: (e) => toast('批量编辑失败: ' + e.message, 'err'),
   });
+  if (placement) renderBatchPlacementResult(placement, body);
 };
 
 // ---- 弹窗: 编辑作品 / 编辑标签 ----

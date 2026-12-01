@@ -274,7 +274,32 @@ main.management-compact .management-selection {
 .management-pager {
   margin: 8px 0;
   padding: 6px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   transition: margin .18s ease, padding .18s ease;
+}
+/* 分页内容容器可重绘, 右端菜单按钮始终在容器外, 焦点不丢 */
+.management-pager > .pager-inner {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.mgmt-menu-toggle {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.mgmt-toggle-icon { font-size: 11px; line-height: 1; }
+.mgmt-menu-toggle.is-pinned {
+  color: var(--accent, #1565c0);
+  border-color: rgba(25, 118, 210, .35);
+  background: rgba(25, 118, 210, .10);
 }
 /* 吸顶区内不画分隔线, 与上方搜索条紧凑相接 */
 .management-toolbar .lib-pager.management-pager {
@@ -290,27 +315,6 @@ main.management-compact .management-pager {
 main.management-compact .management-toolbar .lib-pager.management-pager {
   margin: 0;
   padding: 4px 0;
-}
-
-/* 下拉展开: 跟手提示浮在工具栏下方, 不占布局高度 (列表本身由 JS translateY 跟随) */
-.mgmt-pull-hint {
-  position: absolute;
-  left: 50%;
-  top: 100%;
-  transform: translate(-50%, -4px);
-  margin-top: 6px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--panel, #fff);
-  border: 1px solid var(--border, #ddd);
-  color: var(--muted, #667);
-  font-size: 12px;
-  white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, .10);
-  opacity: 0;
-  pointer-events: none;
-  z-index: 25;
-  transition: opacity .15s ease;
 }
 
 /* 滚动定位预留吸顶高度 */
@@ -381,6 +385,19 @@ main.management-compact .management-toolbar { padding-top: 4px; }
 main.management-compact .management-toolbar > .management-pager:first-child {
   margin: 0;
   padding: 0 0 4px;
+}
+
+/* 窄屏：菜单按钮统一图标, 点击区域不缩水 */
+@media (max-width: 390px) {
+  .mgmt-menu-toggle {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+  }
+  .mgmt-menu-toggle .mgmt-toggle-text { display: none; }
+  .mgmt-menu-toggle .mgmt-toggle-icon { display: inline; font-size: 14px; }
 }
 
 /* 减少动画偏好 */

@@ -3144,6 +3144,7 @@ def run_suite() -> SuiteResult:
     suite.add("T198", "♻️ 回收站全部恢复: 作品/图片两视图共用进度 + 成功/跳过/搬回失败 (隔离数据)", t198_trash_restore_all_progress)
     suite.add("T199", "🧹 壁纸副本扫描: 核对→计数阶段 + 读取失败统计 + 只读 (隔离数据)", t199_wall_dupes_progress)
     suite.add("T200", "🔍 图库以图搜图: 特征提取/加载/检索阶段 + 任务号读取 + 临时图清理 (隔离数据)", t200_library_similar_progress)
+    suite.add("T210", "🏷 标签类别应用绑定目录: 预览/优先级/冲突/回退/壁纸引用 (隔离数据)", t210_tag_category_apply)
     suite.add("T201", "🗑️ 清理缺失作品: 预览核对 + 复核/清理/回收阶段 + 跳过失败与任务归属 (隔离数据)", t201_missing_cleanup_progress)
     suite.add("T202", "🧹 清理临时目录: 扫描→逐顶层项计数 + 跳过/失败/链接保护 + 互斥 (隔离数据)", t202_temp_clean_progress)
     suite.add("T203", "✏️ 编辑作品: 只保存/记录实际改动 + 无改动不写库不刷新 (隔离数据)", t203_library_edit_actual_changes)
@@ -10575,7 +10576,7 @@ def t123_author_detail_from_keyword_and_srcauthor() -> None:
     # 前端资源版本必须跟着改 (改了 app.js/style.css 却不换 v=, 用户浏览器会用旧缓存)
     _mjs = _re.search(r'app\.js\?v=([\w.\-]+)', html)
     _mss = _re.search(r'style\.css\?v=([\w.\-]+)', html)
-    assert _mjs and _mss and _mjs.group(1) == "20261201g" and _mss.group(1) == "20261201g", \
+    assert _mjs and _mss and _mjs.group(1) == "20261201p" and _mss.group(1) == "20261201p", \
         (f"改了前端资源却没升 v= 版本号 (实读 app={_mjs and _mjs.group(1)} "
          f"css={_mss and _mss.group(1)} len={len(html)} 根={PROJECT_ROOT})")
 
@@ -10670,7 +10671,7 @@ def t124_artwork_big_tag_style() -> None:
             f"{scope} .tag 缺胶囊圆角"
 
     # ③ 版本号
-    assert _re.search(r'style\.css\?v=20261201g', html) and _re.search(r'app\.js\?v=20261201g', html), \
+    assert _re.search(r'style\.css\?v=20261201p', html) and _re.search(r'app\.js\?v=20261201p', html), \
         "改了前端资源却没升 v= 版本号"
     # ④ 设置页「版本与构建」只写版本事实, 不再挂解释性说明段落
     #    
@@ -11175,7 +11176,7 @@ def t127_wallpaper_current_trace() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         assert 'id="wall-card"' in html and 'onclick="wallRefresh()"' in html, "壁纸面板没接上"
         assert 'onclick="wallFold()"' in html, "壁纸面板缺收起按钮"
-        assert "style.css?v=20261201g" in html and "app.js?v=20261201g" in html, \
+        assert "style.css?v=20261201p" in html and "app.js?v=20261201p" in html, \
             "改了前端(壁纸面板)必须升 ?v= 防旧缓存"
         assert "window.wallRefresh = wallRefresh;" in js
         # 壁纸卡标题: 程序拼出来的标题(「来源夹 / 文件名」)不算真标题 —— 否则 AI 那句永远轮不到
@@ -13759,7 +13760,7 @@ def t136_page_download_engine_and_frontend() -> None:
     assert "folded ? 0.72 : 0.56" in js, "折叠后要把省下的高度还给大图"
     # 前端资源版本号 (改了 app.js/style.css 必须同步升, 否则浏览器吃旧缓存)
     _h = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "app.js?v=20261201g" in _h and "style.css?v=20261201g" in _h, "升一版防旧缓存"
+    assert "app.js?v=20261201p" in _h and "style.css?v=20261201p" in _h, "升一版防旧缓存"
 
     # ---------- ⑤ 遮挡修复 ----------
     assert "is-reordering" in js, "页序调整没有收起右下角两颗按钮的类"
@@ -14266,6 +14267,17 @@ def t147_custom_author_save() -> None:
                 "if (pickedId) return { author_id: String(pickedId) };" in js, \
                 "保存时没有优先使用点选的作者 ID"
             assert js.count("dataset.authorId") >= 3, "编辑/批量保存都要带选中身份"
+            for token in ("BATCH_PLACE_LABELS", "renderBatchPlacementResult",
+                          "batchPlacementRetry", "retry_placement",
+                          "be-place-list"):
+                assert token in js, f"批量改作者缺少归位结果接线: {token}"
+            srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+            for token in ("_batch_author_place", "_batch_author_plan",
+                          "retry_placement", "library_batch_author_unrecovered.json"):
+                assert token in srv, f"批量改作者缺少后端归位: {token}"
+            sto = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
+            assert "old_author_id" in sto and "UPDATE artworks SET author_id" in sto, \
+                "relink_artwork_move 应支持事务内作者结算"
         finally:
             upaths.user_data = orig_ud
 
@@ -15154,7 +15166,7 @@ def t158_tag_workspace() -> None:
                          "/edit"):
                 assert path in js, f"前端缺接口 {path}"
             assert ".tagws[hidden]" in css, "工作台 hidden 必须显式隐藏"
-            assert "style.css?v=20261201g" in html and "app.js?v=20261201g" in html
+            assert "style.css?v=20261201p" in html and "app.js?v=20261201p" in html
         finally:
             foldlg.pick_folder = orig_pick
             wsrv._paths_snapshot = orig_snap
@@ -15263,7 +15275,7 @@ def t159_library_tag_category_filter() -> None:
             for token in ("tagCategory", "tag_category", "renderTagCatSelect",
                           "#lib-f-tagcat"):
                 assert token in js, f"前端缺 {token}"
-            assert "style.css?v=20261201g" in html and "app.js?v=20261201g" in html
+            assert "style.css?v=20261201p" in html and "app.js?v=20261201p" in html
         finally:
             upaths.user_data = orig_ud
             if orig_img is not None:
@@ -15374,7 +15386,7 @@ def t161_gallery_filter_layout() -> None:
         assert token in js, f"前端缺 {token}"
     assert "libFilters.order = libFilters.order === 'desc' ? 'asc' : 'desc'" in js
     assert "r18: '0'" in js, "重置默认值应回到非 R18"
-    assert "style.css?v=20261201g" in html and "app.js?v=20261201g" in html
+    assert "style.css?v=20261201p" in html and "app.js?v=20261201p" in html
 
 
 def t162_health_detail_and_tray_folder() -> None:
@@ -15420,7 +15432,7 @@ def t162_health_detail_and_tray_folder() -> None:
     assert "CMD_OPEN_LIBRARY" in tray_src
     assert "def _open_library_folder" in tray_src
     assert "img_subdir" in tray_src, "打开图库文件夹必须定位到图库根"
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t154_tidy_rmdir_safety() -> None:
@@ -16131,7 +16143,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    assert "同步磁盘索引" in html and "20261201g" in html
+    assert "同步磁盘索引" in html and "20261201p" in html
     for token in ("manualSyncDisk", "showSyncResult", "openMissingCleanup",
                   "applyMissingCleanup", "/api/library/missing-items",
                   "recycle_files", "root_available", "scan_incomplete",
@@ -16547,7 +16559,7 @@ def t169_png_ingest_normalization() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
     for token in ("转为 PNG", "已复用 <b>${nReused}</b> 张", "待确认 <b>${nPending}</b> 张",
                   "未能转为 PNG", "源文件保持原位", "源文件全程保持原位",
                   "reused", "pending", "convert_failed"):
@@ -17719,7 +17731,7 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
     for token in ("openJpgConvert", "applyJpgConvert", "retryJpgRecycle",
                   "fmtConversion", "convert-to-jpg/preview", "转为 JPG",
                   "白色背景", "来源未记录"):
@@ -20269,7 +20281,7 @@ def t179_backup_progress_jobs() -> None:
                   "op-charge", "op-flow", "prefers-reduced-motion"):
         assert token in css, f"缺少备份进度样式 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "style.css?v=20261201g" in html and "app.js?v=20261201g" in html
+    assert "style.css?v=20261201p" in html and "app.js?v=20261201p" in html
 
 
 def t180_r18_tag_field_sync() -> None:
@@ -20475,7 +20487,7 @@ def t181_wallpaper_library_originals() -> None:
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'data-wf-scope="library"' in html and '>壁纸库</button>' in html
-    assert "20261201g" in html
+    assert "20261201p" in html
     # 排序按钮在第一行; 隐藏的 #wf-sort 状态载体仍在筛选行内, 供旧逻辑/断言使用
     filters_i, sort_i, extra_i = html.index('id="wf-filters"'), html.index('id="wf-sort"'), \
         html.index('id="wf-extra-tools"')
@@ -20935,6 +20947,7 @@ def t184_wallpaper_toolbar_layout() -> None:
         'id="wf-filter-btn"', 'id="wf-filters"', 'id="wf-ownership"',
         'id="wf-work-filter"', 'id="wf-group-filter"', 'id="wf-source-filter"',
         'id="wf-favorite-only"', 'id="wf-dupe-only"', 'id="wf-select-all"',
+        'id="wf-clear-selection"', 'aria-label="取消选择"',
         'id="wf-tools-btn"', 'id="wf-tools-menu"', 'id="wf-selection-wrap"',
         'id="wf-selection-btn"', 'id="wf-batch-menu"', 'class="wf-info-row"',
         'id="wf-folder-summary"', 'id="wf-folder-summary-state"',
@@ -20947,12 +20960,13 @@ def t184_wallpaper_toolbar_layout() -> None:
     # 详情入口只保留工具栏摘要上的 ⓘ; 工具菜单与上方独立大按钮不再各放一份
     assert html.count('id="wf-folder-info-btn"') == 1
     assert '<span>壁纸夹信息</span>' not in html
-    assert "20261201g" in html
+    assert "20261201p" in html
 
     js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
     for token in ("WF_SCOPE_STATE", "initWallpaperToolbarLayout", "wallSyncSortUI",
                   "wallSyncFiltersUI", "wallSyncSelectionUI", "wallSelectAllPlan",
-                  "wallSelectAllToggle", "wallKeepPageSelection", "wallFilterEntries",
+                  "wallSelectAllToggle", "wallClearSelection", "wallKeepPageSelection",
+                  "wf-clear-selection", "wallFilterEntries",
                   "wallFilterCount", "wfPositionMenu", "wallFolderInfo",
                   "wallSyncFolderSummary", "wallLibraryDetails", "WF_ORDER_WORDS",
                   "wallSetScope", "wallClearFilters", "wallScanShortcut",
@@ -20967,18 +20981,26 @@ def t184_wallpaper_toolbar_layout() -> None:
         assert token in appjs, f"缺少扫描摘要自动收起 {token}"
     assert 'id="wf-pager-toggle"' in html and "wf-more-toggle" not in html
     assert "收起/展开工具栏" not in html
-    assert "wallPaintPagerToggle" in js and "pagerInner.innerHTML" in js
+    assert "mgmt-menu-toggle" in html and "pagerInner.innerHTML" in js
+    assert "wallPaintPagerToggle" not in js
     assert "wallMoreToggle" not in js
     sharedjs = (PROJECT_ROOT / "web" / "static" / "management-toolbar.js").read_text(
         encoding="utf-8")
     assert "closest('.management-toggle')" in sharedjs
+    assert "vixiq.mgmt.mode.v1" in sharedjs
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in ("@media (max-width: 980px)", ".wf-select-box", ".wf-tools-menu",
                   ".wf-filter-hint", ".wf-scan-summary", ".wf-selection-wrap",
-                  ".wf-batch-menu", ".wf-select-all", ".wf-folder-summary", ".wf-info-btn",
+                  ".wf-batch-menu", ".wf-select-all", ".wf-clear-selection",
+                  ".wf-folder-summary", ".wf-info-btn",
                   ".wf-card-actions", ".wf-quick-act", ".wf-summary-primary",
-                  ".wf-pager-toggle", "#wf-pager .pager-inner"):
+                  "#wf-pager .pager-inner"):
         assert token in css, f"缺少壁纸工具栏样式 {token}"
+    sharedcss = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(
+        encoding="utf-8")
+    for token in (".mgmt-menu-toggle", ".mgmt-menu-toggle.is-pinned",
+                  "@media (max-width: 390px)", ".management-pager > .pager-inner"):
+        assert token in sharedcss, f"缺少统一菜单样式 {token}"
 
     a = js.index("const WF_FILTER_LABELS")
     b = js.index("async function wallPost", a)
@@ -21106,15 +21128,19 @@ def t185_author_toolbar_layout() -> None:
         'class="field-row lib-filters au-row-filters"',
     ):
         assert token in html, f"缺少作者工具栏结构 {token}"
-    assert "20261201g" in html
+    assert "20261201p" in html
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     for token in ("authorsNextSort", "authorsFilterCount", "authorsSyncSortUI",
                   "authorsSyncFiltersUI", "authorsSetSortField", "authorsSetSortOrder",
                   "authorsClearFilters", "initAuthorsToolbarLayout", "sortAuthors",
                   "authorsSortArrow", "AUTHORS_SORT_DEFAULT_ORDER", "e.stopPropagation()",
-                  "'authors-sort-btn', 'authors-sort-menu'", "authorsPaintMoreToggle"):
+                  "'authors-sort-btn', 'authors-sort-menu'", "'authors-more-btn', 'authors-more-menu'",
+                  "auToggleMenu"):
         assert token in js, f"缺少作者工具栏接线 {token}"
+    # 2026-12-01 三页菜单统一: 作者旧的开合开关已删除, 更多菜单只保留排序/筛选/重复检测
+    assert "authorsPaintMoreToggle" not in js, "作者旧菜单开关残留"
+    assert "authors-more-toggle" not in html, "作者更多菜单旧开关残留"
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in ("@media (max-width: 980px)", ".au-more-wrap", ".au-sort-arrow",
                   "#authors-filters", ".au-filter-menu", ".au-filter-spacer"):
@@ -21218,7 +21244,7 @@ def t186_tidy_progress() -> None:
                   "api_library_tidy_apply_job_status", 'stage"] = "清理空目录"',
                   "rmdir_done"):
         assert token in srv, f"缺少整理进度服务端 {token}"
-    assert "20261201g" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    assert "20261201p" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21363,7 +21389,7 @@ def t187_tidy_concurrency_and_results() -> None:
     for token in ("_tidy_run_guard", '"reused": True', '"planned": False',
                   "整理正在执行中", "if rmdir_total:"):
         assert token in srv, f"缺少整理返修服务端 {token}"
-    assert "20261201g" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    assert "20261201p" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21734,7 +21760,7 @@ def t188_import_progress_jobs() -> None:
                   "source_changed", "_src_state", "expected=snapshot",
                   '"源文件已变化"', '"源文件已消失"'):
         assert token in srv, f"缺少导入进度服务端 {token}"
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t189_shared_progress_controls() -> None:
@@ -21760,7 +21786,7 @@ def t189_shared_progress_controls() -> None:
     assert "_tidyRunPromise" not in js and "_importRunPromise" not in js, \
         "旧轮询 Promise 应并入 _opTracks"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t190_shared_progress_owner_timeout_a11y() -> None:
@@ -21786,7 +21812,7 @@ def t190_shared_progress_owner_timeout_a11y() -> None:
         assert token in js, f"缺少共用进度返修接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'aria-live="polite"' in html and 'aria-atomic="true"' in html
-    assert "20261201g" in html
+    assert "20261201p" in html
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in (".sr-only", ".op-progress.op-fade-in",
                   ".op-progress.op-fade-in.op-shown",
@@ -21812,7 +21838,7 @@ def t191_late_response_and_scan_announce() -> None:
                   "aborted|terminated", "任务查询超时"):
         assert token in js, f"缺少迟到回包/扫描播报接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t192_starting_resume_busy_retry_scan_text() -> None:
@@ -21837,7 +21863,7 @@ def t192_starting_resume_busy_retry_scan_text() -> None:
                   "任务查询超时"):
         assert token in js, f"缺少启动重开/忙响应/扫描文案接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t193_import_start_failure_resume() -> None:
@@ -21855,7 +21881,7 @@ def t193_import_start_failure_resume() -> None:
                   "重新选择"):
         assert token in js, f"缺少导入启动失败收尾接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
 
 
 def t194_ingest_auto_png_setting() -> None:
@@ -23546,7 +23572,7 @@ def t194_ingest_auto_png_setting() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         _close_css = css.split(".lightbox-close {", 1)[1].split("}", 1)[0]
         assert "z-index: 20" in _close_css, "放大态 ✕ 必须压在图片容器之上才能一点就关"
-        assert "20261201g" in html
+        assert "20261201p" in html
     finally:
         for _d in dbs:
             try:
@@ -23848,7 +23874,7 @@ def t195_normalize_png_progress() -> None:
             (nr.returncode, nr.stdout, nr.stderr)
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
             encoding="utf-8")
-        assert "app.js?v=20261201g" in html and "style.css?v=20261201g" in html
+        assert "app.js?v=20261201p" in html and "style.css?v=20261201p" in html
     finally:
         cif.normalize_to_png = orig_norm
         ucfg.ingest_auto_png = patched
@@ -23875,7 +23901,7 @@ def t196_jpg_progress_ui() -> None:
         assert token in js, f"单张转 JPG 进度接线缺失: {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
-    assert "app.js?v=20261201g" in html and "style.css?v=20261201g" in html
+    assert "app.js?v=20261201p" in html and "style.css?v=20261201p" in html
 
     node_test = PROJECT_ROOT / "autotest" / "test_jpg_progress_ui.cjs"
     nr = _subprocess.run(
@@ -28109,7 +28135,7 @@ def t209_wallpaper_library_entries() -> None:
             ws.candidates_dir, ws._wallpaper_file = orig_cd, orig_cf
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261201g" in html
+    assert "20261201p" in html
     appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "let WF_SCOPE = 'library'" in appjs, "壁纸库应默认浏览壁纸库"
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
@@ -28130,6 +28156,46 @@ def t143_management_drawer() -> None:
     result = unittest.TextTestRunner(stream=stream).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(ManagementToolbarTests))
     assert result.wasSuccessful(), stream.getvalue()
+
+
+def t210_tag_category_apply() -> None:
+    """T210: 标签类别「预览应用目录」隔离验收。
+
+    通过独立诊断脚本覆盖多类别优先级/并列、停用、绑定变更、多页、
+    冲突/缺失、源变化、写库回退、重复预览、普通整理不搬反、
+    壁纸引用与墓碑、进度与持久记录。全部使用临时库与合成文件。
+    """
+    import subprocess as _subprocess
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("tagwsApplyPreview", "tagwsApplyRun", "tagwsRenderApply",
+                  "/apply/preview", "/apply/job",
+                  "tagws-apply-run", "全选可移动", "确认移动"):
+        assert token in appjs, f"缺少标签类别应用前端接线 {token}"
+    server = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    for token in ("_tag_category_preview", "_tag_category_apply",
+                  "relink_artwork_move",
+                  "_tag_apply_current_wallpaper_key", "_tag_apply_registrations",
+                  "_tag_apply_rules_match", "_tag_apply_reparse_between",
+                  "_tag_apply_target_ok", "_tag_partition_dirs", "_is_tag_bound_dir",
+                  "tag_category_apply_unrecovered",
+                  "/api/tags/categories/<cid>/apply/preview",
+                  "/api/tags/categories/<cid>/apply/job"):
+        assert token in server, f"缺少标签类别应用后端接线 {token}"
+    store = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
+    for token in ("def artwork_section_dirs", "def relink_wallpaper_paths",
+                  "def relink_artwork_move", "_rel_path_key"):
+        assert token in store, f"缺少标签类别应用数据层 {token}"
+    css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    for token in (".tagws-apply-row", ".tagws-apply-badge", ".tagws-apply-actions"):
+        assert token in css, f"缺少标签类别应用样式 {token}"
+    script = (PROJECT_ROOT / "_dev_runtime" / "diagnostics"
+              / "check_tag_category_apply_folders_20261201.py")
+    assert script.is_file(), f"缺少标签类别应用验收脚本: {script}"
+    r = _subprocess.run([sys.executable, str(script)], capture_output=True,
+                        text=True, timeout=180, cwd=str(PROJECT_ROOT))
+    assert r.returncode == 0, (
+        r.returncode, (r.stdout or "")[-6000:], (r.stderr or "")[-3000:])
+    assert "RESULT: ALL PASS" in (r.stdout or ""), (r.stdout or "")[-4000:]
 
 
 if __name__ == "__main__":

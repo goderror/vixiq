@@ -432,23 +432,23 @@ class ManagementToolbarTests(unittest.TestCase):
         )
 
     # ------------------------------------------------------------------ #
-    def test_drawer_pull_trigger_and_pager_order(self):
-        """2026-11-17: 到顶不再自动展开 (要下拉过阈值); 总计/页码排在菜单主体之前。"""
+    def test_drawer_modes_and_pager_order(self):
+        """2026-12-01: 随滚动正常回顶展开；三页分页行右端统一菜单按钮。"""
         state_js = (PROJECT_ROOT / "web" / "static" / _MANAGEMENT_DRAWER_STATE).read_text(encoding="utf-8")
-        self.assertIn("pull(distance, threshold)", state_js)
-        self.assertIn("pullThreshold", state_js)
-        self.assertIn("resetPull()", state_js)
-        # 老的「上滑到底部边界就展开」分支必须删掉, 否则滚回顶部又会自动弹开
-        self.assertNotIn("this.intent < 0 && top <= this.low", state_js)
+        for token in ("setMode(mode, top = 0)", "this.mode", "collapsedAtTop",
+                      "input(direction, top)", "scroll(top"):
+            self.assertIn(token, state_js, token)
+        self.assertNotIn("pull(distance, threshold)", state_js)
 
         toolbar_js = (PROJECT_ROOT / "web" / "static" / _MANAGEMENT_TOOLBAR).read_text(encoding="utf-8")
-        for token in ("consumePull(-px", "main.scrollTop <= 2", "consumePull(dy",
-                      "PULL_WHEEL_NEED", "schedulePullIdle", "translateY(", "mgmt-pull-hint",
-                      "{ passive: false }"):
+        for token in ("vixiq.mgmt.mode.v1", "window.managementMenuExpand",
+                      "function peekSchedule", "nav.addEventListener('mousemove'",
+                      "function onTabChange", "managementMenuExpand"):
             self.assertIn(token, toolbar_js, token)
+        for old in ("mgmt-pull-hint", "PULL_WHEEL_NEED", "consumePull("):
+            self.assertNotIn(old, toolbar_js, old)
 
-        # 分页行必须是工具栏的第一个块 (在 .management-main 之前) ——
-        # 这样展开菜单只会把列表往下推, 「共计 + 页码」始终紧贴标签栏。
+        # 分页行必须是工具栏的第一个块，分页内容与右端菜单按钮分离
         for name in ("library", "authors", "wallpapers"):
             bar = self._toolbar_for(name)
             kinds = []
@@ -461,12 +461,24 @@ class ManagementToolbarTests(unittest.TestCase):
             self.assertIn("main", kinds, "%s 工具栏缺菜单主体" % name)
             self.assertLess(kinds.index("pager"), kinds.index("main"),
                             "%s: 分页行要排在菜单主体之前" % name)
+            pager = next(c for c in bar.children if c.has_class("management-pager"))
+            inner = [c for c in pager.children if c.has_class("pager-inner")]
+            toggles = [c for c in pager.children if c.has_class("management-toggle")]
+            self.assertEqual(len(inner), 1, "%s 分页行需要 .pager-inner" % name)
+            self.assertEqual(len(toggles), 1, "%s 分页行右端需要一个菜单按钮" % name)
+            toggle = toggles[0]
+            main_el = next(c for c in bar.children if c.has_class("management-main"))
+            self.assertEqual(toggle.get("aria-controls"), main_el.get("id"),
+                             "%s: aria-controls 要指向菜单主体" % name)
+            self.assertIn("mgmt-menu-toggle", toggle.classes())
 
-        # main / 面板顶部留白归零: 展开态与收起态的分页行都贴住标签栏 (不留 20px 缝)
+        # main / 面板顶部留白归零: 展开态与收起态的分页行都贴住标签栏
         css = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(encoding="utf-8")
         self.assertIn("main.management-page { padding-top: 0; }", css)
         self.assertIn("main.management-page .management-panel { padding-top: 0; }", css)
         self.assertIn(".management-toolbar > .management-pager:first-child", css)
+        self.assertIn(".mgmt-menu-toggle.is-pinned", css)
+        self.assertIn("@media (max-width: 390px)", css)
         for token in ("classList.add('management-panel')",
                       "classList.toggle('management-page'", "padding-top: 4px"):
             self.assertIn(token, toolbar_js if token.startswith("classList") else css, token)

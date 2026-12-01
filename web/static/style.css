@@ -1199,6 +1199,16 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 #tab-wallpapers .wf-caret { margin-left: 4px; opacity: .65; }
 #tab-wallpapers .wf-sort-arrow { display: none; margin-left: 4px; }
 
+/* 取消选择: 仅在有选择时出现在全选左侧; 无选择时整体隐藏, 不保留置灰位置 */
+#tab-wallpapers .wf-clear-selection {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+}
+#tab-wallpapers .wf-clear-selection[hidden] { display: none; }
+#tab-wallpapers .wf-clear-icon { font-size: 12px; line-height: 1; }
+/* 有选择时由「取消选择」承担右对齐, 全选紧贴其右; 无选择时仍由全选右对齐 */
+#tab-wallpapers .wf-clear-selection:not([hidden]) { margin-left: auto; }
+#tab-wallpapers .wf-clear-selection:not([hidden]) + .wf-select-all { margin-left: 0; }
+
 /* 全选: 常驻可逆方框, 三态用固定几何绘制, 不依赖字体基线 */
 #tab-wallpapers .wf-select-all { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; margin-left: auto; }
 #tab-wallpapers .wf-select-box {
@@ -1252,14 +1262,9 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 #tab-wallpapers .wf-filter-group > .wf-field-source { width: 170px; }
 #tab-wallpapers .wf-filter-group { display: contents; }
 #tab-wallpapers .wf-filter-spacer { flex: 1 1 auto; min-width: 0; }
-/* 常驻分页行: 左侧分页内容, 右端是工具栏开合按钮 (始终在可折叠主体之外) */
+/* 常驻分页行: 左侧分页内容, 右端菜单按钮由共享控制器统一维护 */
 #tab-wallpapers #wf-pager { align-items: center; gap: 6px; }
 #tab-wallpapers #wf-pager .pager-inner { flex: 1 1 auto; width: auto; min-width: 0; }
-#tab-wallpapers #wf-pager .wf-pager-toggle {
-  flex: 0 0 auto; height: 26px; min-height: 26px; padding: 0 8px;
-  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
-}
-#tab-wallpapers #wf-pager .wf-pager-toggle-icon { display: none; font-size: 11px; line-height: 1; }
 #tab-wallpapers .wf-collapsed-sel {
   display: none; margin-left: 8px; padding: 1px 4px; border: 1px solid transparent;
   border-radius: 4px; background: none; color: var(--accent); font: inherit;
@@ -1436,7 +1441,7 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
     grid-column: 3; align-self: center;
   }
   #tab-wallpapers .management-primary.wf-row-main.wf-summary-primary .wf-tools-wrap { grid-column: 4; }
-  #tab-wallpapers .wf-quick-act { width: 26px; height: 28px; font-size: 13px; }
+  #tab-wallpapers .wf-quick-act { width: 24px; height: 28px; font-size: 13px; }
 }
 #tab-wallpapers .wf-empty .btn { margin-left: 8px; }
 #tab-wallpapers .wf-empty-reason { margin-right: 4px; }
@@ -1451,6 +1456,7 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
   }
   #tab-wallpapers .wf-tools-wrap { grid-column: 3; margin-left: 0; }
   #tab-wallpapers .wf-select-all { margin-left: 0; }
+  #tab-wallpapers .wf-clear-selection:not([hidden]) { margin-left: 0; }
   #tab-wallpapers .wf-filter-wrap { display: inline-flex; }
   #tab-wallpapers #wf-extra-tools { flex-wrap: nowrap; }
   #tab-wallpapers #wf-extra-tools .wf-sort-wrap { flex: 0 1 auto; min-width: 0; }
@@ -1467,11 +1473,27 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
   /* 窄窗把字段移进筛选面板: 面板内纵向排列, 字段全宽 */
   #tab-wallpapers #wf-filters .wf-menu-label:first-child { padding-top: 6px; }
 }
+@media (max-width: 600px) {
+  /* 窄屏第二行给取消选择让位: 只留 ✕ 图标, 完整名称由 aria-label 提供 */
+  #tab-wallpapers #wf-extra-tools { gap: 4px; }
+  #tab-wallpapers .wf-clear-selection {
+    width: 26px; min-width: 26px; padding: 0; justify-content: center;
+  }
+  #tab-wallpapers .wf-clear-text { display: none; }
+  /* 排序固定短文案、筛选去箭头, 避免被压缩后与相邻控件重叠 */
+  #tab-wallpapers #wf-extra-tools .wf-sort-wrap { flex: 0 0 auto; }
+  #tab-wallpapers #wf-extra-tools .wf-sort-btn { min-width: 44px; }
+  #tab-wallpapers #wf-sort-btn .wf-sort-field { display: none; }
+  #tab-wallpapers .wf-sort-prefix { display: inline; }
+  #tab-wallpapers #wf-sort-btn .wf-caret { display: none; }
+  #tab-wallpapers #wf-filter-btn .wf-caret { display: none; }
+  #tab-wallpapers #wf-extra-tools .btn { padding: 0 3px; font-size: 12px; }
+}
 @media (max-width: 380px) {
   #tab-wallpapers .management-primary.wf-row-main .btn,
   #tab-wallpapers #wf-extra-tools .btn,
   #tab-wallpapers #wf-extra-tools select { padding: 0 3px; font-size: 12px; }
-  #tab-wallpapers #wf-extra-tools { gap: 2px; }
+  #tab-wallpapers #wf-extra-tools { gap: 1px; }
   #tab-wallpapers .management-primary.wf-row-main .wf-scope .view-btn {
     min-width: 58px; padding: 0 8px; font-size: 12px;
   }
@@ -1482,15 +1504,15 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
   #tab-wallpapers #wf-extra-tools .wf-sort-wrap { flex: 0 0 auto; }
   #tab-wallpapers #wf-extra-tools .wf-sort-btn { min-width: 44px; }
   #tab-wallpapers #wf-filter-btn .wf-caret { display: none; }
-  #tab-wallpapers .wf-select-all { padding: 0 5px; }
+  #tab-wallpapers .wf-select-all { padding: 0 2px; gap: 3px; }
   #tab-wallpapers .wf-select-text { display: inline; }
+  #tab-wallpapers #wf-extra-tools #wf-filter-btn { padding: 0 1px; }
+  #tab-wallpapers #wf-extra-tools .wf-selection-btn { padding: 0 2px; font-size: 11px; }
+  #tab-wallpapers .wf-clear-selection { width: 24px; min-width: 24px; }
   #tab-wallpapers .wf-collapsed-sel { margin-left: 2px; padding: 1px 2px; font-size: 11px; }
   #tab-wallpapers .wf-selection-btn .wf-caret { display: none; }
   #tab-wallpapers #wf-pager .wf-page-edge { display: none; }
-  /* 分页行右端开合按钮窄屏只留图标; 扫描/已选出现时让出总数文字 */
-  #tab-wallpapers #wf-pager .wf-pager-toggle { width: 26px; padding: 0; justify-content: center; }
-  #tab-wallpapers #wf-pager .wf-pager-toggle-text { display: none; }
-  #tab-wallpapers #wf-pager .wf-pager-toggle-icon { display: inline; }
+  /* 分页行右端菜单按钮窄屏只留图标; 扫描/已选出现时让出总数文字 */
   #tab-wallpapers #wf-pager .pager-inner { gap: 2px; }
   #tab-wallpapers #wf-pager:has(.wf-scan-chip:not([hidden])) .pager-total,
   #tab-wallpapers #wf-pager:has(.wf-collapsed-sel:not([hidden])) .pager-total { display: none; }
@@ -1537,8 +1559,7 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
   .au-sort-menu { left:0; right:auto; }
   #authors-filter-count:not([hidden]) { display:inline; }
   .au-filter-spacer { display:none; }
-  .management-primary.au-row-main #authors-search-btn,
-  .management-primary.au-row-main .management-toggle { display:none; }
+  .management-primary.au-row-main #authors-search-btn { display:none; }
 }
 /* 壁纸统计: 四个小卡片横排, 不占大块高度 (区别于图库的大统计框) */
 #wf-stats { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 10px; }
@@ -1591,6 +1612,25 @@ main.management-compact #tab-wallpapers .wf-info-row { display: none; }
 .be-row.be-col > label { min-width: 0; margin-bottom: 6px; }
 .be-tagmode { display: flex; gap: 16px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .be-tagmode label { display: flex; align-items: center; gap: 4px; }
+/* 批量改作者后的逐作品归位结果 */
+.be-place-summary { margin-bottom: 10px; }
+.be-place-list { max-height: 360px; overflow: auto; border: 1px solid var(--border);
+  border-radius: 8px; background: #fbfcfd; }
+.be-place-item { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.be-place-item:last-child { border-bottom: 0; }
+.be-place-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.be-place-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.be-place-badge { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+  color: var(--muted); background: #eef1f5; }
+.be-place-badge.is-moved { color: #176b3a; background: #e5f5eb; }
+.be-place-badge.is-already, .be-place-badge.is-not_downloaded { color: #35506b; background: #e9f1f8; }
+.be-place-badge.is-skipped { color: #8a5a00; background: #fff4dd; }
+.be-place-badge.is-reclaimed { color: #6b5b95; background: #f0ecfa; }
+.be-place-badge.is-stale { color: #8a5a00; background: #fff4dd; }
+.be-place-badge.is-failed, .be-place-badge.is-unrecovered { color: #a3231b; background: #fdecea; }
+.be-place-meta { margin-top: 3px; color: var(--muted); }
+.be-place-reason { margin-top: 3px; color: var(--text); overflow-wrap: anywhere; }
+.be-place-target { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* 标签编辑器 */
 .tag-editor { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; min-height: 28px; }
@@ -2712,6 +2752,37 @@ body.ob-open { overflow: hidden; }
 .tagws-folder-field { display: grid; gap: 4px; }
 .tagws-folder-display { overflow-wrap: anywhere; }
 .tagws-setting-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+/* 标签类别「预览应用目录」 */
+.tagws-apply-sum { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px;
+  padding: 8px 10px; background: #f7f9fc; border: 1px solid var(--border);
+  border-radius: 8px; }
+.tagws-apply-list { display: grid; gap: 6px; max-height: 46vh; overflow: auto;
+  padding-right: 2px; }
+.tagws-apply-row { display: grid; grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px; align-items: start; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: #fff; }
+.tagws-apply-row.is-move { border-color: rgba(25,118,210,.35); background: #f8fbff; }
+.tagws-apply-row.is-conflict { border-color: rgba(198,40,40,.35); background: #fff8f8; }
+.tagws-apply-row.is-other { background: #fffdf5; }
+.tagws-apply-main { min-width: 0; display: grid; gap: 3px; }
+.tagws-apply-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tagws-apply-id { color: var(--muted); font-size: 12px; }
+.tagws-apply-meta { color: var(--muted); font-size: 12px; }
+.tagws-apply-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  background: #eef1f5; color: var(--muted); }
+.tagws-apply-badge.move { background: #e3f0ff; color: #1565c0; }
+.tagws-apply-badge.already { background: #e7f5ea; color: #2e7d32; }
+.tagws-apply-badge.other { background: #fdf3e0; color: #b7791f; }
+.tagws-apply-badge.conflict { background: #fdecea; color: #c62828; }
+.tagws-apply-detail summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.tagws-apply-detail div { font-size: 12px; overflow-wrap: anywhere; }
+.tagws-apply-detail ul { margin: 4px 0 0 18px; font-size: 12px; }
+.tagws-apply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 6px 0; }
+.tagws-apply-actions .btn { margin: 0; }
+.tagws-apply-note { min-height: 1em; }
+.tagws-apply-result { display: grid; gap: 8px; }
+.tagws-apply-result details ul { margin: 4px 0 0 18px; font-size: 12px; }
 @media (max-width: 720px) {
   .tagws { grid-template-columns: 1fr; max-height: 70vh; }
   .tagws-nav { border-right: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; }
@@ -2722,6 +2793,7 @@ body.ob-open { overflow: hidden; }
   .tagws-col-cats, .tagws-dims { display: none; }
   .tagws-search { width: 100%; }
   .tagws-setting { grid-template-columns: 1fr; }
+  .tagws-apply-list { max-height: 40vh; }
 }
 
 /* ===== 备份中心操作进度: 计数条 / 流动条 / 分段充能条 ===== */

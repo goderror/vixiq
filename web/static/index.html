@@ -8,8 +8,8 @@
      换图标后必须换 URL 才会重新拉取, 否则标签页一直显示旧图标 -->
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260919a">
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=20260919a">
-<link rel="stylesheet" href="/static/style.css?v=20261201g">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201g">
+<link rel="stylesheet" href="/static/style.css?v=20261201p">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201p">
 </head>
 <body>
 
@@ -255,8 +255,16 @@
     <div class="panel">
       <div class="management-toolbar" data-management="library">
       <!-- 分页行放在菜单主体之前: 共计/页码始终紧贴标签栏, 展开菜单只会往下推列表 -->
-      <div id="lib-pager-top" class="lib-pager management-pager"></div>
-      <div class="management-main">
+      <div id="lib-pager-top" class="lib-pager management-pager">
+        <div class="pager-inner"></div>
+        <button id="lib-pager-toggle" type="button"
+                class="btn ghost management-toggle mgmt-menu-toggle"
+                aria-expanded="true" aria-controls="lib-management-main"
+                title="固定展开" aria-label="固定展开">
+          <span class="mgmt-toggle-icon" aria-hidden="true">▾</span><span
+            class="mgmt-toggle-text">固定展开</span></button>
+      </div>
+      <div class="management-main" id="lib-management-main">
       <div class="panel-head management-heading">
         <h2>📚 图库管理</h2>
         <div class="panel-actions">
@@ -292,7 +300,6 @@
           <button class="btn view-btn" data-view="list" title="列表视图">☰ 列表</button>
         </span>
         <button id="lib-sel-all" type="button" class="btn icon-toggle" title="全选本页 / 取消选择">☑ 全选</button>
-        <button type="button" class="btn ghost management-toggle" aria-expanded="true" aria-controls="lib-filters">收起菜单</button>
       </div>
       <div class="management-extra">
         <div class="management-extra-inner">
@@ -429,8 +436,16 @@
   <section id="tab-authors" class="tabpage">
     <div class="panel">
       <div class="management-toolbar" data-management="authors">
-      <div id="authors-pager-top" class="lib-pager management-pager"></div>
-      <div class="management-main">
+      <div id="authors-pager-top" class="lib-pager management-pager">
+        <div class="pager-inner"></div>
+        <button id="authors-pager-toggle" type="button"
+                class="btn ghost management-toggle mgmt-menu-toggle"
+                aria-expanded="true" aria-controls="authors-management-main"
+                title="固定展开" aria-label="固定展开">
+          <span class="mgmt-toggle-icon" aria-hidden="true">▾</span><span
+            class="mgmt-toggle-text">固定展开</span></button>
+      </div>
+      <div class="management-main" id="authors-management-main">
       <div class="panel-head management-heading">
         <h2>👤 作者管理</h2>
       </div>
@@ -457,13 +472,10 @@
             <button type="button" role="menuitemradio" data-au-order="desc" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span>降序</button>
           </div>
         </div>
-        <button type="button" class="btn ghost management-toggle" aria-expanded="true" aria-controls="authors-filters">收起菜单</button>
         <div class="lib-menu-wrap au-more-wrap">
           <button id="authors-more-btn" type="button" class="btn ghost au-more-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="authors-more-menu" hidden>更多 ▾</button>
-          <div id="authors-more-menu" class="lib-menu au-more-menu" role="menu" aria-label="更多操作" hidden>
-            <button id="authors-more-toggle" type="button" role="menuitem" onclick="authorsMoreToggle()">收起菜单</button>
-          </div>
+          <div id="authors-more-menu" class="lib-menu au-more-menu" role="menu" aria-label="更多操作" hidden></div>
         </div>
       </div>
       <div class="management-extra">
@@ -502,14 +514,13 @@
       <div id="wf-pager" class="lib-pager management-pager">
         <div class="pager-inner"></div>
         <button id="wf-pager-toggle" type="button"
-                class="btn ghost management-toggle wf-pager-toggle"
-                data-management-toggle-custom="1"
-                aria-expanded="true" aria-controls="wf-extra-tools"
-                title="收起工具栏" aria-label="收起工具栏">
-          <span class="wf-pager-toggle-icon" aria-hidden="true">▾</span><span
-            class="wf-pager-toggle-text">收起工具栏</span></button>
+                class="btn ghost management-toggle mgmt-menu-toggle wf-pager-toggle"
+                aria-expanded="true" aria-controls="wf-management-main"
+                title="固定展开" aria-label="固定展开">
+          <span class="mgmt-toggle-icon wf-pager-toggle-icon" aria-hidden="true">▾</span><span
+            class="mgmt-toggle-text wf-pager-toggle-text">固定展开</span></button>
       </div>
-      <div class="management-main">
+      <div class="management-main" id="wf-management-main">
       <div class="panel-head management-heading">
         <h2>🖼️ 壁纸管理</h2>
       </div>
@@ -543,6 +554,9 @@
             <button type="button" role="menuitemradio" data-wf-order="desc" aria-checked="false"><span class="wf-check" aria-hidden="true"></span><span id="wf-order-desc">降序</span></button>
           </div>
         </div>
+        <button id="wf-clear-selection" type="button" class="btn ghost wf-clear-selection"
+                title="取消选择" aria-label="取消选择" hidden>
+          <span class="wf-clear-icon" aria-hidden="true">✕</span><span class="wf-clear-text">取消选择</span></button>
         <button id="wf-select-all" type="button" class="btn ghost wf-select-all"
                 aria-pressed="false" title="全选当前结果">
           <span class="wf-select-box" aria-hidden="true"></span><span class="wf-select-text">全选</span></button>
@@ -1084,10 +1098,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261201g"></script>
-<script src="/static/wallpaper-admin.js?v=20261201g"></script>
-<script src="/static/management-drawer-state.js?v=20261201g"></script>
-<script src="/static/management-toolbar.js?v=20261201g"></script>
+<script src="/static/app.js?v=20261201p"></script>
+<script src="/static/wallpaper-admin.js?v=20261201p"></script>
+<script src="/static/management-drawer-state.js?v=20261201p"></script>
+<script src="/static/management-toolbar.js?v=20261201p"></script>
 </body>
 </html>
 

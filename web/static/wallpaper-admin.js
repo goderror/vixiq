@@ -197,22 +197,6 @@ function wfToggleMenu(btn, menuId) {
   }
 }
 
-// 分页行右端的常驻开合按钮: 展开/收起时都在原位, 文案和 aria-expanded 跟随工具栏主体
-function wallPaintPagerToggle() {
-  const btn = document.getElementById('wf-pager-toggle');
-  if (!btn) return;
-  const compact = !!(document.querySelector('main')
-    && document.querySelector('main').classList.contains('management-compact'));
-  const label = compact ? '展开工具栏' : '收起工具栏';
-  btn.setAttribute('aria-expanded', compact ? 'false' : 'true');
-  btn.setAttribute('aria-label', label);
-  btn.title = label;
-  const text = btn.querySelector('.wf-pager-toggle-text');
-  if (text) text.textContent = label;
-  const icon = btn.querySelector('.wf-pager-toggle-icon');
-  if (icon) icon.textContent = compact ? '▴' : '▾';
-}
-
 window.wallOpenBatchMenu = function () {
   if (!wallSelectedKeys().length) { toast('请先选择壁纸', 'info'); return; }
   const btn = document.getElementById('wf-selection-btn');
@@ -232,6 +216,7 @@ function initWallpaperToolbarLayout() {
   const scopeSelect = document.getElementById('wf-scope-select');
   const sortWrap = bar.querySelector('.wf-sort-wrap');
   const selectAll = document.getElementById('wf-select-all');
+  const clearSelection = document.getElementById('wf-clear-selection');
   const filterWrap = bar.querySelector('.wf-filter-wrap');
   const filterMenu = document.getElementById('wf-filters');
   const ownership = document.getElementById('wf-ownership');
@@ -250,7 +235,7 @@ function initWallpaperToolbarLayout() {
   const selectionWrap = document.getElementById('wf-selection-wrap');
   const summary = document.getElementById('wf-folder-summary');
   if (!primary || !searchBox || !toolsWrap || !filtersRow || !scopeGroup || !scopeSelect
-      || !sortWrap || !selectAll || !filterWrap || !filterMenu
+      || !sortWrap || !selectAll || !clearSelection || !filterWrap || !filterMenu
       || !ownership || !work || !group || !source || !ownershipField || !workField
       || !groupField || !sourceField || !favorite || !dupe || !clearBtn
       || !spacer || !selectionWrap) return;
@@ -326,13 +311,15 @@ function initWallpaperToolbarLayout() {
     if (compact) {
       primary.insertBefore(scopeSelect, searchBox);
       filtersRow.insertBefore(sortWrap, filterWrap);
+      filtersRow.insertBefore(clearSelection, spacer);
       filtersRow.insertBefore(selectAll, spacer);
       filterMenu.append(filterGroup);
       scopeGroup.hidden = true;
       scopeSelect.hidden = false;
     } else {
       primary.insertBefore(selectAll, toolsWrap);
-      primary.insertBefore(sortWrap, selectAll);
+      primary.insertBefore(clearSelection, selectAll);
+      primary.insertBefore(sortWrap, clearSelection);
       primary.insertBefore(scopeSelect, scopeGroup.nextSibling);
       filterWrap.after(filterGroup);
       scopeGroup.hidden = false;
@@ -348,7 +335,6 @@ function initWallpaperToolbarLayout() {
   }
   mq.addEventListener('change', e => apply(e.matches, true));
   apply(mq.matches, false);
-  wallPaintPagerToggle();
 
   // 下拉触发按钮与菜单的对应关系 (HTML 只写按钮 ID, 这里统一接线)
   [['wf-sort-btn', 'wf-sort-menu'], ['wf-filter-btn', 'wf-filters'],
@@ -377,7 +363,6 @@ function initWallpaperToolbarLayout() {
   if (main) {
     new MutationObserver(() => {
       wallSyncSelectionUI();
-      wallPaintPagerToggle();
     }).observe(main, { attributes: true, attributeFilter: ['class'] });
   }
 }
@@ -771,6 +756,7 @@ function wallFilesEnter() {
       if (sortField) { wallSetSortField(sortField.dataset.wfSort); return; }
       const sortOrder = e.target.closest('[data-wf-order]');
       if (sortOrder) { wallSetSortOrder(sortOrder.dataset.wfOrder); return; }
+      if (e.target.closest('#wf-clear-selection')) { wallClearSelection(); return; }
       if (e.target.closest('#wf-select-all')) { wallSelectAllToggle(); return; }
       const unsel = e.target.closest('[data-wf-unselect]');
       if (unsel) {
@@ -1622,6 +1608,14 @@ function wallSyncSelectionUI() {
     btn.title = hint;
     btn.setAttribute('aria-label', hint);
   }
+  // 「取消选择」只在有选择时出现在全选左侧; 清空后隐藏, 不保留置灰位置。
+  const clearBtn = document.getElementById('wf-clear-selection');
+  if (clearBtn) {
+    clearBtn.hidden = n === 0;
+    const hint = n ? `取消选择（已选 ${n} 项）` : '取消选择';
+    clearBtn.title = hint;
+    clearBtn.setAttribute('aria-label', hint);
+  }
   const trashApp = document.getElementById('wf-batch-trash-app');
   if (trashApp) {
     trashApp.disabled = !n;
@@ -1673,7 +1667,20 @@ function wallClearSelection() {
   wallClearAllSelection();
   wallFilesPaint();
   const btn = document.getElementById('wf-select-all');
-  if (btn && btn.getClientRects().length) btn.focus();
+  // 恢复焦点不能顺手滚动列表: 固定展开时全选在粘顶区域, 默认 focus 会把
+  // 第 2 页中段的位置拉回列表顶部。两个分支都只移焦点。
+  if (btn && btn.getClientRects().length && !btn.disabled) {
+    btn.focus({ preventScroll: true });
+    return;
+  }
+  // 当前筛选没有可管理结果时全选不可用, 焦点退到同一区域的筛选入口。
+  if (btn && btn.getClientRects().length) {
+    const fallback = WFA.compact ? document.getElementById('wf-filter-btn')
+      : document.getElementById('wf-work-filter');
+    if (fallback && fallback.getClientRects().length) {
+      fallback.focus({ preventScroll: true });
+    }
+  }
 }
 window.wallClearSelection = wallClearSelection;
 

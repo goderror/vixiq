@@ -2729,6 +2729,164 @@ class PixivDatabase:
             self.refresh_ext_titles()
         return (cur.rowcount or 0) > 0
 
+    def relink_wallpaper_paths(self, old_rel: str, new_rel: str, *,
+                               artwork_id: str = "", page_num=None,
+                               img_root=None) -> int:
+        """图库文件移动后同步壁纸侧路径，保留身份与用户整理信息。"""
+        with self.conn:
+            return self._relink_wallpaper_paths_tx(
+                old_rel, new_rel, artwork_id=artwork_id,
+                page_num=page_num, img_root=img_root)
+
+    def _relink_wallpaper_paths_tx(self, old_rel: str, new_rel: str, *,
+                                   artwork_id: str = "", page_num=None,
+                                   img_root=None) -> int:
+        """``relink_wallpaper_paths`` 的无提交版本，供作品级事务复用。
+
+        - ``wallpaper_usage.file_path`` 改到新路径（绝对/相对写法跟随原值）；
+        - ``wallpaper_library_entries`` 的 ``page:`` 身份保持不变，只更新
+          ``source_rel/source_path``；``path:`` 身份在目标 key 未被占用时同步改名；
+        - ``wallpaper_library_entry_tombstones`` 的 ``path:`` key 同样跟随。
+        """
+        old_rel = str(old_rel or "").replace("\\", "/").strip("/")
+        new_rel = str(new_rel or "").replace("\\", "/").strip("/")
+        if not old_rel or not new_rel or old_rel == new_rel:
+            return 0
+
+        def _abs(rel: str) -> str:
+            if img_root is None:
+                return rel
+            try:
+                return str((Path(img_root) / rel).resolve()).replace("\\", "/")
+            except OSError:
+                return str(Path(img_root) / rel).replace("\\", "/")
+
+        def _key(raw) -> str:
+            text = str(raw or "").strip()
+            if not text:
+                return ""
+            try:
+                text = str(Path(text).resolve())
+            except OSError:
+                pass
+            return text.replace("\\", "/").lower()
+
+        old_abs, new_abs = _abs(old_rel), _abs(new_rel)
+        old_keys = {_key(old_abs), _key(old_rel)}
+        new_key_path = f"path:{_key(new_abs)}"
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        changed = 0
+        # 壁纸使用历史: 路径只是定位线索，保留时间/来源/backfilled
+        for row in self.conn.execute(
+                "SELECT id, file_path FROM wallpaper_usage").fetchall():
+            fp = str(row["file_path"] or "")
+            if _key(fp) not in old_keys:
+                continue
+            val = new_abs if os.path.isabs(fp) else new_rel
+            self.conn.execute(
+                "UPDATE wallpaper_usage SET file_path=? WHERE id=?",
+                (val, int(row["id"])))
+            changed += 1
+        # 页身份条目: source_key 稳定，只更新路径
+        if artwork_id:
+            cur = self.conn.execute(
+                "UPDATE wallpaper_library_entries SET source_rel=?, source_path=?, "
+                "updated_at=?, revision=revision+1 "
+                "WHERE source_key LIKE 'page:%' AND source_artwork_id=? "
+                "AND source_page_num IS ?",
+                (new_rel, new_abs, now, str(artwork_id), page_num))
+            changed += int(cur.rowcount or 0)
+        # 路径身份条目: 目标 key 未被占用才改名
+        old_path_keys = {f"path:{k}" for k in old_keys}
+        for row in self.conn.execute(
+                "SELECT id, source_key, source_path FROM wallpaper_library_entries "
+                "WHERE source_key LIKE 'path:%'").fetchall():
+            if (str(row["source_key"] or "") not in old_path_keys
+                    and _key(row["source_path"]) not in old_keys):
+                continue
+            busy = self.conn.execute(
+                "SELECT 1 FROM wallpaper_library_entries "
+                "WHERE source_key=? AND id<>?", (new_key_path, int(row["id"]))).fetchone()
+            if busy:
+                continue
+            self.conn.execute(
+                "UPDATE wallpaper_library_entries SET source_key=?, source_rel=?, "
+                "source_path=?, updated_at=?, revision=revision+1 WHERE id=?",
+                (new_key_path, new_rel, new_abs, now, int(row["id"])))
+            changed += 1
+        # 墓碑跟随路径 key，避免旧路径历史复活
+        for row in self.conn.execute(
+                "SELECT source_key FROM wallpaper_library_entry_tombstones").fetchall():
+            sk = str(row["source_key"] or "")
+            if sk not in old_path_keys:
+                continue
+            busy = self.conn.execute(
+                "SELECT 1 FROM wallpaper_library_entry_tombstones "
+                "WHERE source_key=?", (new_key_path,)).fetchone()
+            if busy:
+                continue
+            self.conn.execute(
+                "UPDATE wallpaper_library_entry_tombstones SET source_key=? "
+                "WHERE source_key=?", (new_key_path, sk))
+            changed += 1
+        return changed
+
+    @staticmethod
+    def _rel_path_key(raw) -> str:
+        return str(raw or "").replace("\\", "/").strip("/").lower()
+
+    def relink_artwork_move(self, artwork_id: str, img_root, moves: list,
+                            *, author_id: "str | None" = None,
+                            old_author_id: "str | None" = None) -> int:
+        """作品整件移动后的作者/页路径/壁纸索引/墓碑，同一事务结算。
+
+        moves: [{page_num, old_rel, new_rel}]。按作品+页号精确匹配旧路径，
+        任何一页不匹配即整件回滚，避免只改一半。给 author_id 时在同一事务里
+        更新 artworks.author_id；old_author_id 是该作品的旧作者条件，防止并发
+        改作者后把文件归到错误的地方。事务提交后再刷新 ext_ 标题。
+        """
+        aid = str(artwork_id or "")
+        changed = 0
+        with self.conn:
+            if author_id is not None:
+                if old_author_id is not None:
+                    cur = self.conn.execute(
+                        "UPDATE artworks SET author_id=?, updated_at=? "
+                        "WHERE artwork_id=? AND COALESCE(author_id,'')=? "
+                        "AND trashed_at IS NULL",
+                        (str(author_id), now_stamp(), aid, str(old_author_id)))
+                else:
+                    cur = self.conn.execute(
+                        "UPDATE artworks SET author_id=?, updated_at=? "
+                        "WHERE artwork_id=? AND trashed_at IS NULL",
+                        (str(author_id), now_stamp(), aid))
+                if int(cur.rowcount or 0) != 1:
+                    raise ValueError(f"作品 {aid} 的作者在操作期间已变化")
+            for m in moves or []:
+                pn = m.get("page_num")
+                old_rel = str(m.get("old_rel") or "").replace("\\", "/").strip("/")
+                new_rel = str(m.get("new_rel") or "").replace("\\", "/").strip("/")
+                row = self.conn.execute(
+                    "SELECT local_path FROM pages WHERE artwork_id=? AND page_num=?",
+                    (aid, pn)).fetchone()
+                if not row:
+                    raise ValueError(f"页 {aid}/{pn} 在预览后已不存在")
+                if self._rel_path_key(row["local_path"]) != self._rel_path_key(old_rel):
+                    raise ValueError(f"页 {aid}/{pn} 的旧路径在预览后已变化")
+                cur = self.conn.execute(
+                    "UPDATE pages SET local_path=? WHERE artwork_id=? AND page_num=?",
+                    (new_rel, aid, pn))
+                if int(cur.rowcount or 0) != 1:
+                    raise ValueError(f"页 {aid}/{pn} 的路径写入未恰好命中 1 行")
+                changed += self._relink_wallpaper_paths_tx(
+                    old_rel, new_rel, artwork_id=aid, page_num=pn,
+                    img_root=img_root)
+        try:
+            self.refresh_ext_titles()
+        except Exception:
+            pass
+        return changed
+
     def refresh_ext_titles(self) -> int:
         """把 ext_ 外来作品的标题刷新为当前实际文件名（不再写文件夹路径）。
         只刷新自动格式（空标题 / 纯文件名 / 旧「路径 / 文件名」且文件名一致），
@@ -6030,6 +6188,25 @@ class PixivDatabase:
             "ORDER BY c.sort_order, c.category_id LIMIT 1",
             (str(artwork_id),)).fetchone()
         return str(row["dir_name"]) if row else ""
+
+    def artwork_section_dirs(self) -> dict:
+        """一次算出所有作品的唯一分区目录（同 artwork_section_dir 口径）。
+
+        整理等批量场景用这个，避免逐作品重复扫描；排序固定为
+        sort_order → category_id，第一个命中的类别获胜。"""
+        rows = self.conn.execute(
+            "SELECT at.artwork_id, c.dir_name FROM artwork_tags at "
+            "JOIN category_tags ct ON ct.tag_id=at.tag_id "
+            "JOIN tag_categories c ON c.category_id=ct.category_id "
+            "JOIN tags t ON t.tag_id=at.tag_id "
+            "WHERE c.dir_name<>'' AND c.status='active' AND t.status='active' "
+            "ORDER BY at.artwork_id, c.sort_order, c.category_id").fetchall()
+        out: dict[str, str] = {}
+        for r in rows:
+            aid = str(r["artwork_id"])
+            if aid not in out:
+                out[aid] = str(r["dir_name"])
+        return out
 
     # ---- 标签工作台（2026-11-19）----
     def tag_workspace_counts(self) -> dict:
