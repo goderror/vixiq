@@ -2002,8 +2002,13 @@ window.wallDupesDelete = wallDupesDelete;
 // ============ 📊 统计页 ============
 const SOURCE_COLORS = { pixiv: '#26a69a', danbooru: '#8e44ad', twitter: '#1da1f2', bilibili: '#fb7299', ggac: '#e67e22', other: '#95a5a6' };
 const STATUS_LABELS = { alive: '活跃中', gone: '已注销', unknown: '未知' };
+const STATS_TYPE_LABELS = { 0: '插画', 1: '漫画', 2: '动图' };
+const STATS_TYPE_COLORS = { 0: '#3498db', 1: '#9b59b6', 2: '#e74c3c' };
+const STATS_TAGS_PREVIEW = 24;
+let statsTagItems = [];
+let statsTagsExpanded = false;
 
-function statsBars(data, { key, countKey, colors, labels }) {
+function statsBars(data, { key, countKey, colors, labels, kind }) {
   const total = data.reduce((s, d) => s + (d[countKey] || 0), 0) || 1;
   return `<div class="bars-list">` + data.map(d => {
     const v = d[countKey] || 0;
@@ -2011,12 +2016,119 @@ function statsBars(data, { key, countKey, colors, labels }) {
     const k = String(d[key]);
     const c = (colors && colors[k]) || '#95a5a6';
     const lb = (labels && labels[k]) || k;
-    return `<div class="bar-row">
-      <span class="bar-label">${esc(lb)}</span>
-      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${c}"></div></div>
-      <span class="bar-num">${v}（${pct}%）</span>
-    </div>`;
+    const inner = `<span class="bar-label"><i class="bar-dot" style="background:${c}"></i>` +
+      `<span>${esc(lb)}</span></span>` +
+      `<div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${c}"></div></div>` +
+      `<span class="bar-num">${v}（${pct}%）</span>`;
+    if (!kind) return `<div class="bar-row">${inner}</div>`;
+    return `<button type="button" class="bar-row is-clickable" data-stats-kind="${esc(kind)}"`
+      + ` data-stats-value="${esc(k)}" title="在图库中筛选「${esc(lb)}」">${inner}</button>`;
   }).join('') + `</div>`;
+}
+
+// 近 12 个月入库柱状图: 后端只回有数据的月份, 这里补零保持横轴稳定
+function renderStatsMonthly(list) {
+  const map = new Map((list || []).map(x => [x.month, Number(x.count) || 0]));
+  const now = new Date();
+  const months = [];
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    months.push({ key, label: `${d.getMonth() + 1}月`, count: map.get(key) || 0 });
+  }
+  const max = Math.max(1, ...months.map(m => m.count));
+  const total = months.reduce((s, m) => s + m.count, 0);
+  const note = $('#stats-trend-note');
+  if (note) note.textContent = `共 ${total} 部`;
+  const box = $('#stats-monthly');
+  if (!box) return;
+  box.innerHTML = months.map(m => `<div class="st-col" title="${m.key}：${m.count} 部">
+      <span class="st-num">${m.count || ''}</span>
+      <div class="st-track"><div class="st-bar" style="height:${Math.max(2, m.count / max * 100)}%"></div></div>
+      <span class="st-lbl">${m.label}</span>
+    </div>`).join('');
+}
+
+function renderStatsTopAuthors(list) {
+  const box = $('#stats-top-authors');
+  if (!box) return;
+  if (!list.length) { box.innerHTML = '<div class="hint">暂无数据</div>'; return; }
+  box.innerHTML = '<div class="stats-rank-list">' + list.map((a, i) => `
+    <button type="button" class="stats-rank-row" data-stats-kind="author"
+            data-stats-value="${esc(a.author_id)}" title="在图库中查看「${esc(a.name)}」的作品">
+      <span class="rank-no${i < 3 ? ' top' : ''}">${i + 1}</span>
+      <span class="rank-name">${esc(a.name)}</span>
+      <span class="rank-count">${a.count}</span>
+    </button>`).join('') + '</div>';
+  bindStatsJumps(box);
+}
+
+// 标签云: 按出现次数分三档字号/底色, 默认展示前 24 个
+function renderStatsTags(list, expanded) {
+  statsTagItems = list || [];
+  const box = $('#stats-tags');
+  if (!box) return;
+  if (!statsTagItems.length) { box.innerHTML = '<div class="hint">暂无标签</div>'; return; }
+  const show = expanded ? statsTagItems : statsTagItems.slice(0, STATS_TAGS_PREVIEW);
+  const max = Math.max(1, ...statsTagItems.map(t => t.count));
+  box.innerHTML = show.map(t => {
+    const rate = t.count / max;
+    const tier = rate >= 0.66 ? 3 : rate >= 0.33 ? 2 : 1;
+    return `<button type="button" class="stats-tag-chip" data-w="${tier}"
+      data-stats-kind="tag" data-stats-value="${esc(t.tag)}"
+      title="在图库中筛选标签「${esc(t.tag)}」">
+      <span>${esc(t.tag)}</span><small>${t.count}</small></button>`;
+  }).join('');
+  bindStatsJumps(box);
+  const btn = $('#stats-tags-toggle');
+  if (btn) {
+    btn.hidden = statsTagItems.length <= STATS_TAGS_PREVIEW;
+    btn.textContent = expanded ? '收起' : `展开全部（${statsTagItems.length}）`;
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+}
+
+// 统计项点击 → 图库对应筛选。除目标条件外一律放空 (含 R18),
+// 保证图库结果与统计口径一致; 作者/标签同时同步到下拉候选框。
+function statsJumpToLibrary(kind, value) {
+  if (libOnlyAid) { libOnlyAid = null; libOnlyPrev = null; renderOnlyBanner(); _paintLibViewToggles(); }
+  libFilters = { q: '', type: '', status: '', source: '', r18: '', ai: '', author: '',
+                 tag: '', tagCategory: '', missing: false, missingMode: '',
+                 sort: 'updated', order: 'desc' };
+  const search = $('#lib-search-input');
+  if (search) search.value = '';
+  ['#lib-f-type', '#lib-f-status', '#lib-f-source', '#lib-f-tagcat'].forEach(sel => {
+    const el = $(sel); if (el) el.value = '';
+  });
+  const sortEl = $('#lib-f-sort'); if (sortEl) sortEl.value = 'updated';
+  const r18El = $('#lib-f-r18'); if (r18El) r18El.value = '';
+  const aiEl = $('#lib-f-ai'); if (aiEl) aiEl.value = '';
+  const anomalyEl = $('#lib-f-anomaly'); if (anomalyEl) anomalyEl.value = '';
+  if (comboAuthor) comboAuthor.clear();
+  if (comboTag) comboTag.clear();
+  syncLibOrderButton();
+  if (window.gfCollapseMoreFilters) window.gfCollapseMoreFilters();
+
+  if (kind === 'source') { libFilters.source = value; $('#lib-f-source').value = value; }
+  else if (kind === 'status') { libFilters.status = value; $('#lib-f-status').value = value; }
+  else if (kind === 'type') { libFilters.type = String(value); $('#lib-f-type').value = String(value); }
+  else if (kind === 'r18') { libFilters.r18 = String(value); $('#lib-f-r18').value = String(value); }
+  else if (kind === 'tag') {
+    libFilters.tag = value;
+    if (comboTag) comboTag.setByValue(value);
+  } else if (kind === 'author') {
+    libFilters.author = value;
+    if (comboAuthor) comboAuthor.setByValue(value);
+  } else {
+    return;
+  }
+  switchTab('library');
+}
+
+function bindStatsJumps(root) {
+  root.querySelectorAll('[data-stats-kind]').forEach(el => {
+    el.addEventListener('click', () => statsJumpToLibrary(el.dataset.statsKind, el.dataset.statsValue));
+  });
 }
 
 function authorStatusTag(st) {
@@ -2035,38 +2147,59 @@ async function loadStatsPage() {
       api('/api/library/stats'),
       api('/api/library/breakdown'),
     ]);
+    const n = (v) => Number(v || 0).toLocaleString('zh-CN');
     cards.innerHTML = `
-      <div class="stat-card"><div class="num">${s.total_artworks ?? 0}</div><div class="lbl">作品</div></div>
-      <div class="stat-card"><div class="num">${s.total_pages ?? 0}</div><div class="lbl">图片页</div></div>
-      <div class="stat-card"><div class="num">${s.total_authors ?? 0}</div><div class="lbl">画师</div></div>
-      <div class="stat-card"><div class="num">${fmtSize(s.disk_size_bytes)}</div><div class="lbl">磁盘占用</div></div>`;
+      <div class="stat-card stat-works"><span class="stat-ico">🖼️</span>
+        <div class="num">${n(s.total_artworks)}</div><div class="lbl">作品</div><div class="stat-sub">已入库</div></div>
+      <div class="stat-card stat-pages"><span class="stat-ico">📄</span>
+        <div class="num">${n(s.total_pages)}</div><div class="lbl">图片页</div><div class="stat-sub">库内可浏览</div></div>
+      <div class="stat-card stat-authors"><span class="stat-ico">👤</span>
+        <div class="num">${n(s.total_authors)}</div><div class="lbl">画师</div><div class="stat-sub">有作品的作者</div></div>
+      <div class="stat-card stat-disk"><span class="stat-ico">💾</span>
+        <div class="num">${fmtSize(s.disk_size_bytes)}</div><div class="lbl">磁盘占用</div><div class="stat-sub">已入库文件</div></div>`;
+    renderStatsMonthly(a.monthly_dist || []);
+    renderStatsTopAuthors(s.top_authors || []);
     $('#stats-source').innerHTML = statsBars(a.source_dist || [], {
       key: 'source', countKey: 'count', colors: SOURCE_COLORS,
-      labels: SOURCE_LABELS,
+      labels: SOURCE_LABELS, kind: 'source',
     });
     $('#stats-status').innerHTML = statsBars(a.status_dist || [], {
-      key: 'status', countKey: 'count', labels: STATUS_LABELS,
+      key: 'status', countKey: 'count', labels: STATUS_LABELS, kind: 'status',
       colors: { alive: '#2ecc71', gone: '#95a5a6', unknown: '#f39c12' },
     });
     $('#stats-type').innerHTML = statsBars(a.type_dist || [], {
-      key: 'type', countKey: 'count',
-      labels: { 0: '插画', 1: '漫画', 2: '动图' },
-      colors: { 0: '#3498db', 1: '#9b59b6', 2: '#e74c3c' },
+      key: 'type', countKey: 'count', labels: STATS_TYPE_LABELS,
+      colors: STATS_TYPE_COLORS, kind: 'type',
     });
     $('#stats-r18').innerHTML = statsBars(a.r18_dist || [], {
-      key: 'r18', countKey: 'count',
+      key: 'r18', countKey: 'count', kind: 'r18',
       labels: { 0: '非 R18', 1: 'R18' },
       colors: { 0: '#2ecc71', 1: '#e74c3c' },
     });
+    $('#stats-page-count').innerHTML = statsBars(a.page_count_dist || [], {
+      key: 'label', countKey: 'count',
+      colors: { '1 页': '#3498db', '2-3 页': '#26a69a', '4-10 页': '#8e44ad',
+                '11-20 页': '#e67e22', '20 页以上': '#e74c3c', '页数未知': '#95a5a6' },
+    });
+    $('#stats-size').innerHTML = statsBars(a.size_dist || [], {
+      key: 'label', countKey: 'count',
+      colors: { '无本地文件': '#95a5a6', '小于 1 MB': '#2ecc71', '1-5 MB': '#3498db',
+                '5-20 MB': '#9b59b6', '20 MB 以上': '#e74c3c' },
+    });
     $('#stats-author-works').innerHTML = statsBars(a.author_works_dist || [], {
       key: 'label', countKey: 'count',
-      labels: { '1 张': '1 张', '2-5 张': '2-5 张', '6-20 张': '6-20 张', '21-100 张': '21-100 张', '>100 张': '>100 张' },
-      colors: { '1 张': '#3498db', '2-5 张': '#2ecc71', '6-20 张': '#9b59b6', '21-100 张': '#e67e22', '>100 张': '#e74c3c' },
+      colors: { '1 张': '#3498db', '2-5 张': '#2ecc71', '6-20 张': '#9b59b6',
+                '21-100 张': '#e67e22', '>100 张': '#e74c3c' },
     });
-    $('#stats-tags').innerHTML = statsBars(a.tag_dist || [], {
-      key: 'tag', countKey: 'count',
+    $('#stats-bookmark').innerHTML = statsBars(a.bookmark_dist || [], {
+      key: 'label', countKey: 'count',
+      colors: { 0: '#95a5a6', '1-99': '#3498db', '100-999': '#2ecc71',
+                '1000-9999': '#9b59b6', '10000 以上': '#e67e22' },
     });
-    $('#stats-refresh-line').textContent = `共 ${s.total_authors ?? 0} 位有作品的画师`;
+    renderStatsTags(a.tag_dist || [], statsTagsExpanded);
+    const trashed = Number(s.trashed_artworks || 0);
+    $('#stats-refresh-line').textContent =
+      `共 ${s.total_authors ?? 0} 位有作品的画师` + (trashed ? ` · 回收站 ${trashed} 部` : '');
   } catch (e) {
     cards.innerHTML = '<div class="stat-card"><div class="lbl">统计读取失败</div></div>';
     $('#stats-refresh-line').textContent = '';
@@ -2429,13 +2562,13 @@ function renderAuthors(items) {
         ` title="关注这位画师（pixiv 账号；已关注时点击可取消）">♡</button>`
       : '';
     return `<tr>
-      <td>${nameCell}${aliases}${sameWarn}</td>
-      <td class="mono">${esc(x.author_id)}</td>
-      <td class="num">${x.count ?? 0}</td>
-      <td>${authorStatusTag(x.status)}</td>
-      <td>${srcBadges || '—'}</td>
-      <td class="cell-path none" style="white-space:nowrap">${esc(lastUpd)}</td>
-      <td>${followBtn}<button class="btn ghost icon-btn" data-name="${disp}" onclick="libFilterByAuthor('${aidEsc}', this)" title="查看我库里该作者的图片（切到图库并按该作者筛选）">📚</button><button class="btn ghost icon-btn" onclick="openReconcile('${aidEsc}')" title="🗂️ 作者对账台：把 TA 在 pixiv 主页的作品与「库内来源未定的图」并排对照，点一下就认领转正（不需要登录也能看本地清单）">🗂️</button><button class="btn ghost icon-btn" onclick="refreshAuthor('${aidEsc}')" title="🔄 只刷新这一个作者：联网核对现用名与存续状态（轻量定向，不用跑全量自检）">🔄</button>${homeBtn}<button class="btn ghost icon-btn" onclick="showAuthorDetail('${aidEsc}')" title="作者详情（主页链接/曾用名）">📇</button><button class="btn ghost icon-btn" onclick="editAuthor('${aidEsc}')" title="编辑作者">✏️</button></td>
+      <td class="au-name-cell">${nameCell}${aliases}${sameWarn}</td>
+      <td class="mono" data-label="ID">${esc(x.author_id)}</td>
+      <td class="num" data-label="作品数">${x.count ?? 0}</td>
+      <td data-label="状态">${authorStatusTag(x.status)}</td>
+      <td data-label="来源">${srcBadges || '—'}</td>
+      <td class="cell-path none" data-label="最后更新" style="white-space:nowrap">${esc(lastUpd)}</td>
+      <td class="au-ops-cell">${followBtn}<button class="btn ghost icon-btn" data-name="${disp}" onclick="libFilterByAuthor('${aidEsc}', this)" title="查看我库里该作者的图片（切到图库并按该作者筛选）">📚</button><button class="btn ghost icon-btn" onclick="openReconcile('${aidEsc}')" title="🗂️ 作者对账台：把 TA 在 pixiv 主页的作品与「库内来源未定的图」并排对照，点一下就认领转正（不需要登录也能看本地清单）">🗂️</button><button class="btn ghost icon-btn" onclick="refreshAuthor('${aidEsc}')" title="🔄 只刷新这一个作者：联网核对现用名与存续状态（轻量定向，不用跑全量自检）">🔄</button>${homeBtn}<button class="btn ghost icon-btn" onclick="showAuthorDetail('${aidEsc}')" title="作者详情（主页链接/曾用名）">📇</button><button class="btn ghost icon-btn" onclick="editAuthor('${aidEsc}')" title="编辑作者">✏️</button></td>
     </tr>`;
   }).join('');
   $('#authors-result').innerHTML = `<table class="table lib-list">
@@ -5786,14 +5919,14 @@ function renderImageList(items) {
           ? `<img class="thumb" src="${imgSrc((w.image_urls || [])[0], w)}" alt="" onerror="libThumbMissing(this)">`
           : `<img class="thumb${r18BlurCls(w)}" src="${imgSrc((w.image_urls || [])[0], w)}" alt="" onerror="this.style.visibility='hidden'">`}
       </td>
-      <td class="mono">${esc(w.artwork_id)}</td>
-      <td>p${esc(w.page_num)}</td>
+      <td class="mono" data-label="作品ID">${esc(w.artwork_id)}</td>
+      <td data-label="页码">p${esc(w.page_num)}</td>
       <td class="w-title">${w.source && w.source !== 'pixiv' ? `<span class="tag src-tag">${esc(sourceLabel(w.source))}</span> ` : ''}${w.deleted ? '<span class="tag deleted" title="作品页已确认失效">🗑️ 已失效</span> ' : ''}${esc(w.title)}</td>
-      <td class="w-author">${authorCellHtml(w, true)}</td>
-      <td>${esc(typeMap[w.illust_type] || w.illust_type || '')}</td>
-      <td class="cell-file">${(w.width && w.height) ? esc(w.width + '×' + w.height) : ''}${w.file_size ? ((w.width && w.height ? ' · ' : '') + fmtSize(w.file_size)) : ''}</td>
-      <td>${w.is_r18 ? '<span class="tag r18">R-18</span>' : ''}</td>
-      <td class="cell-path${w.local_path ? '' : ' none'}" title="${esc(w.local_path || '无本地文件')}"
+      <td class="w-author" data-label="作者">${authorCellHtml(w, true)}</td>
+      <td data-label="类型">${esc(typeMap[w.illust_type] || w.illust_type || '')}</td>
+      <td class="cell-file" data-label="文件">${(w.width && w.height) ? esc(w.width + '×' + w.height) : ''}${w.file_size ? ((w.width && w.height ? ' · ' : '') + fmtSize(w.file_size)) : ''}</td>
+      <td data-label="R18">${w.is_r18 ? '<span class="tag r18">R-18</span>' : ''}</td>
+      <td class="cell-path${w.local_path ? '' : ' none'}" data-label="路径" title="${esc(w.local_path || '无本地文件')}"
           ${w.local_path ? `onclick="openFolder('${esc(w.artwork_id)}')"` : ''}>
         ${w.local_path ? '📁 ' + esc(w.local_path) : '—'}
       </td>
@@ -5854,15 +5987,15 @@ function renderWorksList(works, gallery = false) {
           : `<img class="thumb${r18BlurCls(w)}" src="${imgSrc((w.image_urls || [])[0], w)}" alt=""
                onerror="this.style.visibility='hidden'">`}
       </td>
-      <td class="mono">${esc(w.artwork_id)}</td>
+      <td class="mono" data-label="ID">${esc(w.artwork_id)}</td>
       <td class="w-title">${w.source && w.source !== 'pixiv' ? `<span class="tag src-tag">${esc(sourceLabel(w.source))}${w.source_author ? ` @${esc(w.source_author)}` : ''}</span> ` : ''}${w.deleted ? '<span class="tag deleted" title="作品页已确认失效">🗑️ 已失效</span> ' : ''}${esc(w.title)}</td>
-      <td class="w-author">${authorCellHtml(w, gallery)}</td>
-      <td>${esc(typeMap[w.illust_type] || w.illust_type || '')}</td>
-      <td title="${esc(pageNumsTitle(w))}">${pageDetailHtml(w)}</td>
-      <td class="cell-file">${(w.width && w.height) ? esc(w.width + '×' + w.height) : ''}${w.file_size ? ((w.width && w.height ? ' · ' : '') + fmtSize(w.file_size)) : ''}</td>
-      <td>${w.is_r18 ? '<span class="tag r18">R-18</span>' : ''}</td>
-      <td class="cell-tags">${(w.tags || []).slice(0, 4).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td>
-      <td class="cell-path${w.local_path ? '' : ' none'}" title="${esc(w.local_path || '无本地文件')}"
+      <td class="w-author" data-label="作者">${authorCellHtml(w, gallery)}</td>
+      <td data-label="类型">${esc(typeMap[w.illust_type] || w.illust_type || '')}</td>
+      <td data-label="页数" title="${esc(pageNumsTitle(w))}">${pageDetailHtml(w)}</td>
+      <td class="cell-file" data-label="文件">${(w.width && w.height) ? esc(w.width + '×' + w.height) : ''}${w.file_size ? ((w.width && w.height ? ' · ' : '') + fmtSize(w.file_size)) : ''}</td>
+      <td data-label="R18">${w.is_r18 ? '<span class="tag r18">R-18</span>' : ''}</td>
+      <td class="cell-tags" data-label="标签">${(w.tags || []).slice(0, 4).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</td>
+      <td class="cell-path${w.local_path ? '' : ' none'}" data-label="路径" title="${esc(w.local_path || '无本地文件')}"
           ${w.local_path ? `onclick="openFolder('${esc(w.artwork_id)}')"` : ''}>
         ${w.local_path ? '📁 ' + esc(w.local_path) : '—'}
       </td>
@@ -15695,6 +15828,85 @@ function attachInputClear(input, onClear) {
   sync();
 }
 
+// ---- 手机筛选抽屉: 窄屏把图库筛选栏收进底部抽屉 (2026-12-02) ----
+function initMobileFilterSheet() {
+  const btn = $('#lib-filter-btn');
+  const sheet = $('#lib-filters');
+  if (!btn || !sheet) return;
+  const done = $('#lib-filter-done');
+  const setOpen = (open) => {
+    sheet.classList.toggle('m-open', open);
+    document.body.classList.toggle('lib-filter-open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      const first = sheet.querySelector('input, select, button');
+      if (first) setTimeout(() => first.focus({ preventScroll: true }), 60);
+    }
+  };
+  btn.addEventListener('click', () => setOpen(!sheet.classList.contains('m-open')));
+  if (done) done.addEventListener('click', () => setOpen(false));
+  document.addEventListener('click', (e) => {
+    if (!document.body.classList.contains('lib-filter-open')) return;
+    if (e.target.closest('#lib-filters, #lib-filter-btn')) return;
+    setOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.body.classList.contains('lib-filter-open')) setOpen(false);
+  });
+  document.addEventListener('vixiq:tab-change', () => setOpen(false));
+}
+
+// ---- 设置页分组折叠: 记住每组的开合状态; 窄屏首次进入默认折叠 ----
+const SETTINGS_COLLAPSE_KEY = 'vixiq.settings.collapsed';
+function initSettingsCollapse() {
+  const groups = $$('#tab-settings .set-group');
+  if (!groups.length) return;
+  let collapsed = {};
+  try { collapsed = JSON.parse(localStorage.getItem(SETTINGS_COLLAPSE_KEY) || '{}') || {}; }
+  catch (e) { collapsed = {}; }
+  const narrow = window.matchMedia('(max-width: 760px)');
+  groups.forEach((g, i) => {
+    const h = g.querySelector(':scope > h4');
+    if (!h) return;
+    const key = (h.textContent || '').trim() || `group-${i}`;
+    if (!(key in collapsed) && narrow.matches) collapsed[key] = true;
+    h.classList.add('set-group-toggle');
+    h.setAttribute('role', 'button');
+    h.setAttribute('tabindex', '0');
+    const paint = () => {
+      const on = !!collapsed[key];
+      g.classList.toggle('is-collapsed', on);
+      h.setAttribute('aria-expanded', on ? 'false' : 'true');
+    };
+    const toggle = () => {
+      collapsed[key] = !collapsed[key];
+      try { localStorage.setItem(SETTINGS_COLLAPSE_KEY, JSON.stringify(collapsed)); } catch (e) {}
+      paint();
+    };
+    h.addEventListener('click', toggle);
+    h.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    });
+    paint();
+  });
+}
+
+// ---- 统计页标签云展开/收起 ----
+function initStatsTagToggle() {
+  const btn = $('#stats-tags-toggle');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    statsTagsExpanded = !statsTagsExpanded;
+    renderStatsTags(statsTagItems, statsTagsExpanded);
+  });
+}
+
+// ---- PWA: 注册离线壳 Service Worker (HTTPS/本机回环才可用) ----
+function initPwa() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
+
 function bind() {
   // 顶栏搜索: 切到「查询」页 + 激活「搜索作品」子页再搜
   const startSearchFromBar = () => {
@@ -15834,6 +16046,10 @@ function bind() {
   $('#lib-tagcat-manage').addEventListener('click', openTagCategoryManager);
   // 筛选栏两行布局 + 窄屏「更多筛选」
   initGalleryFilterLayout();
+  initMobileFilterSheet();
+  initSettingsCollapse();
+  initStatsTagToggle();
+  initPwa();
   $$('#lib-view-toggle .view-btn').forEach(b => b.addEventListener('click', () => setLibView(b.dataset.view)));
   $$('#lib-data-toggle .view-btn').forEach(b => b.addEventListener('click', () => setLibDataView(b.dataset.view)));
 

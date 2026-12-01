@@ -1,11 +1,36 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-02。源码、候选包、`dist/vixiq` 与安装版 7810 的前端均为 `20261201q`。安装版 exe built_at 为 2026-12-01 17:55:17。GitHub `master` 已推送 `20261201q` 的代码提交 `13c9a4c`。
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-02。源码、候选包、`dist/vixiq` 与安装版 7810 的前端均为 `20261201r`。安装版 exe built_at 为 2026-12-02 02:05:48。GitHub `master` 已推送 `20261201r` 的代码提交（见 git log）。
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
+
+## 20261201r 统计页重做 + 手机端第二期
+
+- 统计页重做：4 张概览卡带图标与副标题；新增近 12 个月入库柱状图、作品最多画师榜、
+  页数 / 体积 / 收藏数分布；标签 Top 60 改为按热度分档的标签云（默认 24 个，可展开）。
+- 统计口径统一排除回收站；`stats_overview.top_authors` 增加 `author_id` 供跳转。
+- 统计项点击联动：来源 / 作者状态 / 类型 / R18 / 作者 / 标签 → 切到图库并应用对应筛选，
+  其余条件（含 R18）放空，保证图库结果与统计口径一致。
+- 手机端第二期四项：
+  1. 图库列表 / 图片列表 / 作者表格在 ≤760px 转卡片（td 带 `data-label`，只作用于
+     `#lib-result` / `#authors-result`，弹窗内表格不受影响）。
+  2. 图库筛选栏 ≤760px 收进底部抽屉（`#lib-filter-btn` 打开，遮罩 / Esc / 完成关闭）；
+     ≤980px 被 JS 移进「更多筛选」的类型 / 状态 / 来源 / 异常 / R18 / AI，在抽屉内直接展开。
+  3. 设置页分组可折叠，状态存 `vixiq.settings.collapsed`；窄屏首次进入默认全部折叠。
+  4. PWA：`/manifest.webmanifest`、`/sw.js`（scope=/）、`web/static/icons/*` 图标；
+     SW 网络优先、断网回退页面壳，API 不缓存。
+- 版本号升到 `20261201r`（index.html 的 `?v=` 与冒烟断言同步）。
+- 验证：全量冒烟 201/201；headless Edge 496px 视口实测统计页、筛选抽屉、列表卡片、
+  作者卡片、设置折叠。
+- 发布：候选包在 7813 + `_dev_runtime/candidate-data` 验收（页面 `20261201r`、
+  manifest/sw/图标 200、新统计字段齐全）；已同步 `dist/vixiq` 与 `D:\Program Files\Vixiq`
+  （安装版 exe built_at 2026-12-02 02:05:48，config 原位未动）。安装版 7810 实测
+  真实库 1606 作品 / 2109 图 / 434 作者，页面版本 `20261201r`，PWA 资源正常。
+  回滚清单 `_dev_runtime/backups/publish-20261201r-20261202-020719.json`，
+  备份新增 15,646,444 字节。
 
 ## 20261201q 壁纸回收和刷新
 
@@ -122,7 +147,7 @@
 ### 3.1 版本串
 
 `index.html` 里 `style.css?v=` 与 `app.js?v=` 必须同值，`autotest/smoke_all.py` 的前端版本断言也须同步。
-改前端后一起升（当前源码 `20261201q`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
+改前端后一起升（当前源码 `20261201r`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
 2026-11-16 新增的三个共享菜单资源同样带版本串（`management-drawer-state.js` / `management-toolbar.js` / `management-toolbar.css`）。
 
 ### 3.2 文案与风格

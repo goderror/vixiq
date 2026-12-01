@@ -6549,22 +6549,23 @@ class PixivDatabase:
         return self.get_author(author_id)
 
     def stats_breakdown(self) -> dict:
-        """统计页辅助: 作品来源分布 + 作者存续状态分布 + 作品类型分布 + R18 分布
-        (口径: 只含有作品的作者, 与 stats_overview 一致, 避免孤儿作者行)。"""
+        """统计页辅助: 来源/作者状态/类型/R18/标签/作者持有量分布 + 新增时间与体积维度
+        (口径: 排除回收站, 只含有作品的作者, 与 stats_overview 一致, 避免孤儿作者行)。"""
         src_rows = self.conn.execute(
             """SELECT COALESCE(a.source,'') AS src, COUNT(*) AS cnt
-                 FROM artworks a
+                 FROM artworks a WHERE a.trashed_at IS NULL
              GROUP BY src ORDER BY cnt DESC""").fetchall()
         source_dist = [{"source": (r["src"] or "pixiv"), "count": r["cnt"]} for r in src_rows]
         st_rows = self.conn.execute(
             """SELECT COALESCE(au.status,'unknown') AS st, COUNT(DISTINCT au.author_id) AS cnt
                  FROM authors au
                  JOIN artworks a ON a.author_id = au.author_id
+                WHERE a.trashed_at IS NULL
              GROUP BY st ORDER BY cnt DESC""").fetchall()
         status_dist = [{"status": (r["st"] or "unknown"), "count": r["cnt"]} for r in st_rows]
         ty_rows = self.conn.execute(
             """SELECT COALESCE(illust_type,'') AS ty, COUNT(*) AS cnt
-                 FROM artworks GROUP BY ty ORDER BY cnt DESC""").fetchall()
+                 FROM artworks WHERE trashed_at IS NULL GROUP BY ty ORDER BY cnt DESC""").fetchall()
         _ty_key = {"illust": 0, "manga": 1, "ugoira": 2}
 
         def _norm_type(v):
@@ -6576,11 +6577,12 @@ class PixivDatabase:
         type_dist = [{"type": _norm_type(r["ty"]), "count": r["cnt"]} for r in ty_rows]
         r18_rows = self.conn.execute(
             """SELECT COALESCE(is_r18,0) AS r18, COUNT(*) AS cnt
-                 FROM artworks GROUP BY r18 ORDER BY cnt DESC""").fetchall()
+                 FROM artworks WHERE trashed_at IS NULL GROUP BY r18 ORDER BY cnt DESC""").fetchall()
         r18_dist = [{"r18": int(r["r18"]), "count": r["cnt"]} for r in r18_rows]
         # 标签 Top: 统计每张作品 tags_json 里的标签出现次数
         tag_rows = self.conn.execute(
-            "SELECT tags_json FROM artworks WHERE tags_json IS NOT NULL AND tags_json != '[]'").fetchall()
+            "SELECT tags_json FROM artworks WHERE trashed_at IS NULL "
+            "AND tags_json IS NOT NULL AND tags_json != '[]'").fetchall()
         tag_cnt: "dict[str, int]" = {}
         for (tj,) in tag_rows:
             try:
@@ -6596,8 +6598,9 @@ class PixivDatabase:
             tag_cnt.items(), key=lambda kv: (-kv[1], kv[0]))][:60]
         # 作者作品数分布: 每位作者的持有量分桶
         a_rows = self.conn.execute(
-            """SELECT COUNT(*) AS cnt FROM artworks a WHERE a.author_id IS NOT NULL
-                 GROUP BY a.author_id""").fetchall()
+            """SELECT COUNT(*) AS cnt FROM artworks a
+                WHERE a.author_id IS NOT NULL AND a.trashed_at IS NULL
+                GROUP BY a.author_id""").fetchall()
         buckets = [0, 0, 0, 0, 0]  # 1, 2-5, 6-20, 21-100, >100
         for (c,) in a_rows:
             if c == 1:
@@ -6617,9 +6620,81 @@ class PixivDatabase:
             {"label": "21-100 张", "count": buckets[3]},
             {"label": ">100 张", "count": buckets[4]},
         ]
+        # 月度入库趋势: 最近 12 个月 (无数据的月份由前端补零)
+        m_rows = self.conn.execute(
+            """SELECT strftime('%Y-%m', created_at) AS ym, COUNT(*) AS cnt
+                 FROM artworks
+                WHERE trashed_at IS NULL AND created_at IS NOT NULL
+             GROUP BY ym ORDER BY ym DESC LIMIT 12""").fetchall()
+        monthly_dist = [{"month": r["ym"], "count": r["cnt"]}
+                        for r in reversed(m_rows) if r["ym"]]
+        # 页数分布 (按原站登记页数; 0/空 = 页数未知)
+        pc_rows = self.conn.execute(
+            """SELECT COALESCE(total_pages,0) AS tp, COUNT(*) AS cnt
+                 FROM artworks WHERE trashed_at IS NULL GROUP BY tp""").fetchall()
+        pc_bucket = {"1 页": 0, "2-3 页": 0, "4-10 页": 0,
+                     "11-20 页": 0, "20 页以上": 0, "页数未知": 0}
+        for r in pc_rows:
+            tp, cnt = int(r["tp"] or 0), r["cnt"]
+            if tp <= 0:
+                pc_bucket["页数未知"] += cnt
+            elif tp == 1:
+                pc_bucket["1 页"] += cnt
+            elif tp <= 3:
+                pc_bucket["2-3 页"] += cnt
+            elif tp <= 10:
+                pc_bucket["4-10 页"] += cnt
+            elif tp <= 20:
+                pc_bucket["11-20 页"] += cnt
+            else:
+                pc_bucket["20 页以上"] += cnt
+        page_count_dist = [{"label": k, "count": v} for k, v in pc_bucket.items()]
+        # 体积分布: 按作品汇总已入库页面的文件大小 (无本地页面的作品单列)
+        sz_rows = self.conn.execute(
+            """SELECT artwork_id, SUM(COALESCE(file_size_bytes,0)) AS sz
+                 FROM pages WHERE status=? AND trashed_at IS NULL
+             GROUP BY artwork_id""", (PSt.DONE,)).fetchall()
+        sz_map = {r["artwork_id"]: int(r["sz"] or 0) for r in sz_rows}
+        sz_bucket = {"无本地文件": 0, "小于 1 MB": 0, "1-5 MB": 0,
+                     "5-20 MB": 0, "20 MB 以上": 0}
+        for (aid,) in self.conn.execute(
+                "SELECT artwork_id FROM artworks WHERE trashed_at IS NULL").fetchall():
+            sz = sz_map.get(aid)
+            mb = (sz or 0) / (1024 * 1024)
+            if not sz:
+                sz_bucket["无本地文件"] += 1
+            elif mb < 1:
+                sz_bucket["小于 1 MB"] += 1
+            elif mb < 5:
+                sz_bucket["1-5 MB"] += 1
+            elif mb < 20:
+                sz_bucket["5-20 MB"] += 1
+            else:
+                sz_bucket["20 MB 以上"] += 1
+        size_dist = [{"label": k, "count": v} for k, v in sz_bucket.items()]
+        # 收藏数分布: 按 pixiv 收藏数分桶
+        bm_rows = self.conn.execute(
+            """SELECT COALESCE(bookmark_count,0) AS bm, COUNT(*) AS cnt
+                 FROM artworks WHERE trashed_at IS NULL GROUP BY bm""").fetchall()
+        bm_bucket = {"0": 0, "1-99": 0, "100-999": 0, "1000-9999": 0, "10000 以上": 0}
+        for r in bm_rows:
+            bm, cnt = int(r["bm"] or 0), r["cnt"]
+            if bm <= 0:
+                bm_bucket["0"] += cnt
+            elif bm < 100:
+                bm_bucket["1-99"] += cnt
+            elif bm < 1000:
+                bm_bucket["100-999"] += cnt
+            elif bm < 10000:
+                bm_bucket["1000-9999"] += cnt
+            else:
+                bm_bucket["10000 以上"] += cnt
+        bookmark_dist = [{"label": k, "count": v} for k, v in bm_bucket.items()]
         return {"source_dist": source_dist, "status_dist": status_dist,
                 "type_dist": type_dist, "r18_dist": r18_dist,
-                "tag_dist": tag_dist, "author_works_dist": author_works_dist}
+                "tag_dist": tag_dist, "author_works_dist": author_works_dist,
+                "monthly_dist": monthly_dist, "page_count_dist": page_count_dist,
+                "size_dist": size_dist, "bookmark_dist": bookmark_dist}
 
     def _cleanup_orphan_tags(self) -> int:
         """删除不再被任何作品引用的孤儿 tag (防止标签列表越积越多), 返回删除行数。"""
@@ -6988,16 +7063,18 @@ class PixivDatabase:
                     except OSError:
                         pass
 
-        # Top10 作者(按作品数)饼图数据
+        # Top10 作者(按作品数)饼图数据 (带 author_id, 统计页点击可直接跳图库筛选)
         rows = self.conn.execute(
-            """SELECT COALESCE(au.name, a.author_id) AS author_name,
+            """SELECT a.author_id AS author_id,
+                      COALESCE(au.name, a.author_id) AS author_name,
                       COUNT(*) AS cnt
                  FROM artworks a
             LEFT JOIN authors au ON au.author_id = a.author_id
                WHERE a.trashed_at IS NULL
-                GROUP BY 1 ORDER BY cnt DESC LIMIT 10"""
+                GROUP BY a.author_id ORDER BY cnt DESC LIMIT 10"""
         ).fetchall()
-        top_authors = [dict(name=r['author_name'], count=r['cnt']) for r in rows]
+        top_authors = [dict(author_id=r['author_id'], name=r['author_name'],
+                            count=r['cnt']) for r in rows]
 
         # 按插画/漫画/动图分布
         type_rows = self.conn.execute(

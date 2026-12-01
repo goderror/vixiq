@@ -8349,6 +8349,21 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         return send_from_directory(str(static_dir), "favicon.ico",
                                    mimetype="image/x-icon", max_age=86400)
 
+    @app.route("/manifest.webmanifest")
+    def manifest_webmanifest():
+        """PWA 清单: 手机「添加到主屏幕」用。"""
+        return send_from_directory(str(static_dir), "manifest.webmanifest",
+                                   mimetype="application/manifest+json", max_age=86400)
+
+    @app.route("/sw.js")
+    def service_worker():
+        """Service Worker 必须从根路径提供 (scope=/), 否则拦截不到页面导航。"""
+        resp = send_from_directory(str(static_dir), "sw.js",
+                                   mimetype="application/javascript")
+        resp.headers["Service-Worker-Allowed"] = "/"
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     # ---------------- SSE 进度流 ----------------
     @app.route("/api/events")
     def sse_events():

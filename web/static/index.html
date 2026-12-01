@@ -8,8 +8,15 @@
      换图标后必须换 URL 才会重新拉取, 否则标签页一直显示旧图标 -->
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260919a">
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=20260919a">
-<link rel="stylesheet" href="/static/style.css?v=20261201q">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201q">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<meta name="theme-color" content="#1976d2">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Vixiq">
+<link rel="stylesheet" href="/static/style.css?v=20261201r">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201r">
 </head>
 <body>
 
@@ -300,10 +307,16 @@
           <button class="btn view-btn" data-view="list" title="列表视图">☰ 列表</button>
         </span>
         <button id="lib-sel-all" type="button" class="btn icon-toggle" title="全选本页 / 取消选择">☑ 全选</button>
+        <button id="lib-filter-btn" type="button" class="btn ghost lib-filter-btn"
+                aria-expanded="false" aria-controls="lib-filters" aria-label="打开筛选">筛选</button>
       </div>
       <div class="management-extra">
         <div class="management-extra-inner">
       <div class="field-row lib-filters gf-toolbar" id="lib-filters">
+        <div class="lib-filter-sheet-head">
+          <strong>筛选</strong>
+          <button id="lib-filter-done" type="button" class="btn accent">完成</button>
+        </div>
         <div class="gf-band gf-band-search" role="group" aria-label="作者和标签搜索">
           <div class="gf-searches">
             <div class="combo gf-author" id="combo-author">
@@ -740,39 +753,70 @@
     </div>
   </section>
 
-  <!-- ===== 统计: 概览 + 各维度分布 (纯统计, 明细移入作者管理) ===== -->
+  <!-- ===== 统计: 概览 + 时间趋势 + 各维度分布 (维度项可点击跳转图库筛选) ===== -->
   <section id="tab-stats" class="tabpage">
-    <div class="panel">
+    <div class="panel stats-panel">
       <div class="panel-head">
         <h2>📊 图库统计</h2>
         <span id="stats-refresh-line" class="status-line" style="margin:0"></span>
       </div>
       <div id="stats-cards" class="stats-grid"><div class="stat-card"><div class="num">…</div><div class="lbl">读取中</div></div></div>
+      <div class="stats-hero">
+        <section class="stats-block stats-trend-block">
+          <div class="stats-block-head">
+            <h3>近 12 个月入库</h3>
+            <span id="stats-trend-note" class="stats-block-note"></span>
+          </div>
+          <div id="stats-monthly" class="stats-trend"></div>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head">
+            <h3>作品最多的画师</h3>
+            <span class="stats-block-note">点击查看图库</span>
+          </div>
+          <div id="stats-top-authors" class="stats-rank"></div>
+        </section>
+      </div>
       <div class="stats-cols">
-        <div class="stats-col">
-          <h4 class="stats-sec">作品来源分布</h4>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>作品来源分布</h3><span class="stats-block-note">点击筛选</span></div>
           <div id="stats-source" class="stats-bars"></div>
-        </div>
-        <div class="stats-col">
-          <h4 class="stats-sec">作者存续状态</h4>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>作者存续状态</h3><span class="stats-block-note">点击筛选</span></div>
           <div id="stats-status" class="stats-bars"></div>
-        </div>
-        <div class="stats-col">
-          <h4 class="stats-sec">作品类型</h4>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>作品类型</h3><span class="stats-block-note">点击筛选</span></div>
           <div id="stats-type" class="stats-bars"></div>
-        </div>
-        <div class="stats-col">
-          <h4 class="stats-sec">R18 分布</h4>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>R18 分布</h3><span class="stats-block-note">点击筛选</span></div>
           <div id="stats-r18" class="stats-bars"></div>
-        </div>
-        <div class="stats-col">
-          <h4 class="stats-sec">作者作品数分布</h4>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>页数分布</h3></div>
+          <div id="stats-page-count" class="stats-bars"></div>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>体积分布</h3></div>
+          <div id="stats-size" class="stats-bars"></div>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>作者作品数分布</h3></div>
           <div id="stats-author-works" class="stats-bars"></div>
-        </div>
-        <div class="stats-col">
-          <h4 class="stats-sec">标签 Top 60</h4>
-          <div id="stats-tags" class="stats-bars"></div>
-        </div>
+        </section>
+        <section class="stats-block">
+          <div class="stats-block-head"><h3>收藏数分布</h3></div>
+          <div id="stats-bookmark" class="stats-bars"></div>
+        </section>
+        <section class="stats-block stats-block-wide">
+          <div class="stats-block-head">
+            <h3>标签 Top 60</h3>
+            <button id="stats-tags-toggle" type="button" class="btn ghost stats-tags-toggle" hidden>展开全部</button>
+          </div>
+          <div id="stats-tags" class="stats-tag-cloud"></div>
+        </section>
       </div>
     </div>
   </section>
@@ -1101,10 +1145,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261201q"></script>
-<script src="/static/wallpaper-admin.js?v=20261201q"></script>
-<script src="/static/management-drawer-state.js?v=20261201q"></script>
-<script src="/static/management-toolbar.js?v=20261201q"></script>
+<script src="/static/app.js?v=20261201r"></script>
+<script src="/static/wallpaper-admin.js?v=20261201r"></script>
+<script src="/static/management-drawer-state.js?v=20261201r"></script>
+<script src="/static/management-toolbar.js?v=20261201r"></script>
 </body>
 </html>
 

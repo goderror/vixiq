@@ -570,22 +570,69 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
   font-variant-numeric: tabular-nums; }
 
 /* ===== 图库统计卡 ===== */
-.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+/* ===== 📊 统计页: 概览卡 + 趋势 + 分布 (2026-12-02 重做) ===== */
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .stat-card {
-  background: #f7f9fb; border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 16px; text-align: center;
+  position: relative; overflow: hidden; text-align: left;
+  background: linear-gradient(135deg, #f8fbff, #f1f6fd);
+  border: 1px solid var(--border); border-radius: 14px; padding: 15px 16px 13px;
 }
-.stat-card .num { font-size: 26px; font-weight: 700; color: var(--accent); font-family: "Segoe UI"; }
-.stat-card .lbl { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.stat-card::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--accent); opacity: .8; }
+.stat-card.stat-pages::after { background: #26a69a; }
+.stat-card.stat-authors::after { background: #8e44ad; }
+.stat-card.stat-disk::after { background: #e67e22; }
+.stat-card .stat-ico { position: absolute; right: 12px; top: 10px; font-size: 20px; opacity: .5; }
+.stat-card .num { font-size: 28px; font-weight: 700; color: var(--text); font-family: "Segoe UI"; letter-spacing: .3px; line-height: 1.15; }
+.stat-card .lbl { font-size: 13px; color: var(--text); margin-top: 3px; font-weight: 600; }
+.stat-card .stat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
 
-/* ===== 📊 统计页: 分布条形 + 画师明细 ===== */
-.stats-sec { margin: 18px 0 10px; font-size: 14px; color: var(--fg); border-left: 3px solid var(--accent); padding-left: 8px; }
-.stats-bars { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fbfcfe; }
-.bar-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
-.bar-label { flex: 0 0 110px; text-align: right; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bar-track { flex: 1 1 auto; height: 14px; background: #eef1f5; border-radius: 999px; overflow: hidden; min-width: 0; }
+.stats-hero { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+.stats-block { border: 1px solid var(--border); border-radius: 12px; background: #fff; padding: 12px 14px; min-width: 0; }
+.stats-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.stats-block-head h3 { font-size: 14px; font-weight: 600; }
+.stats-block-note { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.stats-tags-toggle { padding: 2px 8px; font-size: 11px; min-height: 0; line-height: 1.5; }
+
+/* 近 12 个月入库柱状图 */
+.stats-trend { display: flex; align-items: stretch; gap: 4px; height: 150px; padding-top: 4px; }
+.st-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.st-num { font-size: 10px; color: var(--muted); height: 12px; font-variant-numeric: tabular-nums; }
+.st-track { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.st-bar { width: 70%; max-width: 22px; border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, #4a90e2, #1976d2); transition: height .3s ease; }
+.st-lbl { font-size: 10px; color: var(--muted); white-space: nowrap; }
+
+/* 作品最多的画师 */
+.stats-rank-list { display: flex; flex-direction: column; gap: 2px; max-height: 150px; overflow: auto; }
+.stats-rank-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 5px 4px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
+.stats-rank-row:hover { background: #f2f6fb; }
+.rank-no { flex: 0 0 20px; text-align: center; font-size: 11px; color: var(--muted); font-weight: 600; }
+.rank-no.top { color: #fff; background: var(--accent); border-radius: 999px; line-height: 18px; }
+.rank-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.rank-count { flex: 0 0 auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 分布区块与横向条 */
+.stats-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+.stats-cols .stats-block { padding: 12px 14px; }
+.stats-block-wide { grid-column: 1 / -1; }
+.stats-bars { min-height: 0; }
+.bars-list { display: flex; flex-direction: column; gap: 6px; }
+.bar-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-size: 13px; text-align: left; }
+.bar-row.is-clickable { cursor: pointer; }
+.bar-row.is-clickable:hover { background: #f2f6fb; }
+.bar-label { flex: 0 0 108px; display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); font-size: 12px; white-space: nowrap; }
+.bar-label > span { overflow: hidden; text-overflow: ellipsis; }
+.bar-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
+.bar-track { flex: 1 1 auto; height: 10px; background: #eef1f5; border-radius: 999px; overflow: hidden; min-width: 0; }
 .bar-fill { height: 100%; border-radius: 999px; transition: width .3s ease; }
-.bar-num { flex: 0 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.bar-num { flex: 0 0 auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* 标签云 */
+.stats-tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; }
+.stats-tag-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid #dbe6f5; border-radius: 999px; background: #f4f8fd; color: #1f4e9c; font: inherit; font-size: 12px; cursor: pointer; }
+.stats-tag-chip small { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.stats-tag-chip[data-w="2"] { font-size: 13px; background: #e8f1fd; border-color: #c7dbf5; }
+.stats-tag-chip[data-w="3"] { font-size: 14px; font-weight: 600; background: #dcebfd; border-color: #a9c9f0; color: #164a93; }
+.stats-tag-chip:hover { border-color: var(--accent); background: #fff; }
 /* 作者存续状态徽标: 作者管理页 + 图库卡片/列表 (2026-09-19 起图库卡片也显示)。
    图库这边以前拿不到 authors.status, 所以卡片上从来没有这个标签 —— 不是被改掉的。
    这里补一层基础胶囊样式: 列表视图的 td 里没有 .work-card .tag 那条规则可用。 */
@@ -616,6 +663,19 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
   font-size: 12px; font-weight: 700; letter-spacing: .08em;
   color: var(--muted); margin: 0 0 8px;
 }
+/* 分组折叠 (2026-12-02): 标题变可点击开关, 箭头提示开合 */
+.set-group > h4.set-group-toggle {
+  display: flex; align-items: center; gap: 6px;
+  cursor: pointer; user-select: none; border-radius: 6px;
+  padding: 4px 6px; margin: 0 -6px 6px;
+}
+.set-group > h4.set-group-toggle:hover { background: #eef2f7; color: var(--text); }
+.set-group > h4.set-group-toggle::after {
+  content: "▾"; font-size: 11px; transition: transform .18s ease;
+}
+.set-group.is-collapsed > h4.set-group-toggle { margin-bottom: 0; }
+.set-group.is-collapsed > h4.set-group-toggle::after { transform: rotate(-90deg); }
+.set-group.is-collapsed > :not(h4) { display: none; }
 .log-panel {
   height: 260px; overflow-y: auto; background: #12161c; color: #d8e0ea;
   border-radius: 8px; padding: 10px; font-family: Consolas, "Courier New", monospace;
@@ -2124,10 +2184,6 @@ tr.tidy-risk td { background: #fffaf0; color: #b26a00; }
 .health-list .chip { margin: 0 4px 4px 0; }
 
 /* 统计页: 分布图两列布局 (纯统计, 明细在作者管理页) */
-.stats-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
-.stats-cols .stats-sec { margin: 8px 0; }
-.stats-cols .stats-bars { min-height: 90px; }
-
 /* 作者管理页: 表头可点击排序 + 来源徽标 + 编辑弹窗 */
 .lib-list th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .lib-list th.sortable:hover { color: var(--accent); }
@@ -2624,6 +2680,8 @@ body.ob-open { overflow: hidden; }
    只改「排布与尺寸」, 全部包在窄屏媒体查询里, 桌面样式不受影响。
    顶部 tabs 在手机上隐藏, 换成底部导航 .m-nav; 低频页收进「更多」.m-sheet。 */
 .m-nav, .m-sheet { display: none; }
+/* 桌面不显示手机专用控件: 筛选抽屉入口与抽屉标题行 */
+.lib-filter-btn, .lib-filter-sheet-head { display: none; }
 
 @media (max-width: 760px) {
   .topbar { padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
@@ -2637,7 +2695,91 @@ body.ob-open { overflow: hidden; }
   .btn { padding: 8px 12px; font-size: 13px; }
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .works-grid, .wf-grid, .rev-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card .num { font-size: 22px; }
+  .stats-hero { grid-template-columns: 1fr; gap: 10px; }
+  .stats-cols { grid-template-columns: 1fr; gap: 10px; }
+  .stats-trend { height: 120px; }
+  .stats-block { padding: 10px 12px; }
+  .bar-label { flex-basis: 84px; }
+
+  /* ---- 三管理页: 窄屏表格转卡片 (桌面零改动) ---- */
+  #lib-result .lib-list, #authors-result .lib-list,
+  #lib-result .lib-list tbody, #authors-result .lib-list tbody,
+  #lib-result .lib-list tr, #authors-result .lib-list tr,
+  #lib-result .lib-list td, #authors-result .lib-list td { display: block; width: auto; }
+  #lib-result .lib-list thead, #authors-result .lib-list thead { display: none; }
+  #lib-result .lib-list tr, #authors-result .lib-list tr {
+    position: relative; margin: 0 0 10px; padding: 10px 12px;
+    background: #fff; border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .04);
+  }
+  #lib-result .lib-list td, #authors-result .lib-list td {
+    border: 0; padding: 3px 0; font-size: 13px; white-space: normal;
+  }
+  #lib-result .lib-list td[data-label]::before,
+  #authors-result .lib-list td[data-label]::before {
+    content: attr(data-label) "："; color: var(--muted); font-size: 12px;
+  }
+  #lib-result .lib-list td.cell-thumb {
+    float: right; width: 92px; margin: 0 0 8px 10px;
+  }
+  #lib-result .lib-list td.cell-thumb .thumb {
+    display: block; width: 92px; height: 92px; object-fit: cover; border-radius: 8px;
+  }
+  #lib-result .lib-list td.cell-ops, #authors-result .lib-list td.au-ops-cell {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    margin-top: 7px; padding-top: 8px; border-top: 1px solid var(--border);
+  }
+  #lib-result .lib-list td.cell-ops .btn, #authors-result .lib-list td.au-ops-cell .btn {
+    padding: 5px 9px; font-size: 13px;
+  }
+  #lib-result .lib-list td.cell-path, #authors-result .lib-list td.cell-path {
+    overflow-wrap: anywhere;
+  }
+  #authors-result .lib-list td.au-name-cell { font-size: 15px; font-weight: 600; padding-bottom: 5px; }
+  #authors-result .lib-list td.au-name-cell .c-warn { max-width: none; }
+
+  /* ---- 图库筛选: 窄屏收进底部抽屉 ---- */
+  .lib-filter-btn { display: inline-flex !important; }
+  body.lib-filter-open::after {
+    content: ""; position: fixed; inset: 0; z-index: 145; background: rgba(15, 23, 42, .4);
+  }
+  #lib-filters.gf-toolbar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 150;
+    display: flex; flex-direction: column; gap: 10px; grid-template-columns: none;
+    max-height: 82vh; overflow: auto; padding: 14px 14px calc(86px + env(safe-area-inset-bottom));
+    background: #fff; border: 1px solid var(--border); border-bottom: 0;
+    border-radius: 16px 16px 0 0; box-shadow: 0 -12px 40px rgba(0, 0, 0, .22);
+    transform: translateY(105%); visibility: hidden;
+    transition: transform .24s ease, visibility .24s;
+  }
+  #lib-filters.gf-toolbar.m-open { transform: none; visibility: visible; }
+  .lib-filter-sheet-head { display: flex; align-items: center; justify-content: space-between; }
+  .lib-filter-sheet-head strong { font-size: 15px; }
+  #lib-filters .gf-band-search { display: flex; flex-wrap: wrap; gap: 8px; }
+  #lib-filters .gf-searches { grid-area: auto; grid-template-columns: 1fr 1fr; width: 100%; }
+  #lib-filters .gf-tag-query { display: block; }
+  #lib-filters .gf-sort { grid-area: auto; width: 100%; }
+  #lib-filters .gf-sort select { flex: 1 1 auto; max-width: none; }
+  #lib-filters .gf-actions { grid-area: auto; width: 100%; justify-content: space-between; }
+  #lib-filters .gf-band-facets { display: block; }
+  #lib-filters .gf-facets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #lib-filters .gf-source { grid-column: 1 / -1; }
+  #lib-filters .gf-facets select { width: 100%; max-width: none; }
+  #lib-filters .gf-more { display: none !important; }
+  /* ≤980px 时类型/状态/来源/异常/R18/AI 和标签类别都被 JS 移进「更多筛选」面板;
+     抽屉里直接展开该面板, 不再需要「更多筛选」按钮。 */
+  #lib-filters .gf-panel {
+    display: grid !important; grid-template-columns: 1fr 1fr; gap: 8px;
+    grid-column: auto;
+  }
+  #lib-filters .gf-panel .gf-facets { grid-column: 1 / -1; }
+  #lib-filters .gf-panel #lib-f-tagcat { grid-column: 1 / -1; width: 100%; }
+  #lib-filters select, #lib-filters .combo input, #lib-filters .btn {
+    height: 40px; min-height: 40px; font-size: 14px;
+  }
+  #lib-filters .combo input { font-size: 16px; }
 
   /* 底部导航 */
   .m-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 120;
