@@ -109,21 +109,13 @@ async function wallPost(url, data) {
 }
 
 // ---- 下拉菜单: 点外部/Esc 关闭, 焦点回入口 ----
-function wfCloseMenus(exceptId) {
-  let closedTrigger = null;
+function wfCloseMenus() {
   WF_MENUS.forEach(id => {
-    if (id === exceptId) return;
     const menu = document.getElementById(id);
-    if (!menu || menu.hidden) return;
-    menu.hidden = true;
-    // 同一菜单可能有多个入口(如收起态的「已选 N」), 全部复位 aria-expanded
-    document.querySelectorAll(`[data-wf-menu="${id}"]`).forEach(b => {
-      b.setAttribute('aria-expanded', 'false');
-      if (!closedTrigger) closedTrigger = b;
-    });
+    if (menu) menu.hidden = true;
   });
-  if (!exceptId) _wfMenuTrigger = null;
-  return closedTrigger;
+  _wfMenuTrigger?.setAttribute('aria-expanded', 'false');
+  _wfMenuTrigger = null;
 }
 
 function wfMenuBottomGuard() {
@@ -177,13 +169,13 @@ function wfOpenMenuIds() {
 function wfToggleMenu(btn, menuId) {
   const menu = document.getElementById(menuId);
   if (!menu) return;
-  const open = menu.hidden;
-  wfCloseMenus(menuId);
+  const open = menu.hidden || _wfMenuTrigger !== btn;
+  wfCloseMenus();
   menu.hidden = !open;
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   _wfMenuTrigger = open ? btn : null;
   if (open && menuId === 'wf-batch-menu') {
-    wallBatchResetView();
+    wallBatchResetView(btn.dataset.wfBatchStart || 'main');
     wallSyncSelectionUI();
   }
   if (open) {
@@ -254,7 +246,7 @@ function initWallpaperToolbarLayout() {
   // 在收起时也能打开同一面板; 菜单本身是 fixed 定位, DOM 位置不影响显示。
   const batchMenu = document.getElementById('wf-batch-menu');
   const tabRoot = document.getElementById('tab-wallpapers');
-  if (batchMenu && tabRoot && !tabRoot.contains(batchMenu)) tabRoot.appendChild(batchMenu);
+  if (batchMenu && tabRoot && batchMenu.parentElement !== tabRoot) tabRoot.appendChild(batchMenu);
 
   const mq = window.matchMedia('(max-width: 980px)');
   // ≤380: 壁纸夹摘要放进首行靠「工具」, 给第二行腾出全选/排序/快捷操作的位置。
@@ -770,10 +762,14 @@ function wallFilesEnter() {
       if (favBtn) { e.preventDefault(); wallQuickFavorite(favBtn.dataset.wallFav); return; }
       const libFav = e.target.closest('[data-lib-fav]');
       if (libFav) { e.preventDefault(); wallQuickFavorite(libFav.dataset.libFav); return; }
-      const delBtn = e.target.closest('[data-wall-del]');
-      if (delBtn) { e.preventDefault(); wallAction('trash', [delBtn.dataset.wallDel]); return; }
       if (e.target.closest('#wf-quick-fav')) { wallQuickFavoriteSelected(); return; }
-      if (e.target.closest('#wf-quick-trash')) { wallBatchAction('trash'); return; }
+      const recycle = e.target.closest('[data-wf-recycle-action]');
+      if (recycle && !recycle.disabled && _wfMenuTrigger) {
+        const key = _wfMenuTrigger.dataset.wallDel;
+        _wfMenuTrigger.focus({ preventScroll: true });
+        wallBatchAction(recycle.dataset.wfRecycleAction, key ? [key] : undefined);
+        return;
+      }
       const more = e.target.closest('[data-wall-more]');
       if (more) wallEntryDetails(more.dataset.wallMore);
       const libMore = e.target.closest('[data-lib-more]');
@@ -849,7 +845,8 @@ function wallFilesEnter() {
       if (e.key === 'Escape') {
         const batch = document.getElementById('wf-batch-menu');
         const batchView = batch?.querySelector('.wf-batch-view:not([hidden])');
-        if (batch && !batch.hidden && batchView && batchView.dataset.wfView !== 'main') {
+        if (batch && !batch.hidden && batchView && batchView.dataset.wfView !== 'main'
+            && !_wfMenuTrigger?.dataset.wfBatchStart) {
           e.preventDefault();
           e.stopPropagation();
           wallBatchView(batchView.dataset.wfView === 'trash' ? 'more' : 'main');
@@ -979,7 +976,9 @@ function wallFilesCard(f) {
               aria-label="${f.favorite ? '取消收藏' : '收藏'} ${esc(f.name)}"
               title="${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>
       <button type="button" class="wf-card-act wf-del" data-wall-del="${esc(key)}"
-              aria-label="移入应用回收站 ${esc(f.name)}" title="移入应用回收站">🗑️</button>
+              data-wf-menu="wf-batch-menu" data-wf-batch-start="trash"
+              aria-haspopup="menu" aria-controls="wf-batch-menu" aria-expanded="false"
+              aria-label="为 ${esc(f.name)} 选择回收方式" title="选择回收方式">🗑️</button>
       <button class="wf-more" data-wall-more="${esc(key)}" aria-label="更多操作 ${esc(f.name)}">⋯</button>
     </div>
     <button class="wf-thumb" data-preview="${esc(f.name)}" aria-label="预览 ${esc(f.name)}">
@@ -1006,6 +1005,10 @@ function wallLibraryCard(f) {
               data-lib-fav="${esc(key)}" aria-pressed="${f.favorite ? 'true' : 'false'}"
               aria-label="${f.favorite ? '取消收藏' : '收藏'} ${esc(f.name)}"
               title="${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>
+      <button type="button" class="wf-card-act wf-del" data-wall-del="${esc(key)}"
+              data-wf-menu="wf-batch-menu" data-wf-batch-start="trash"
+              aria-haspopup="menu" aria-controls="wf-batch-menu" aria-expanded="false"
+              aria-label="为 ${esc(f.name)} 选择回收方式" title="选择回收方式">🗑️</button>
       <button class="wf-more" data-lib-more="${esc(key)}" aria-label="更多操作 ${esc(f.name)}">⋯</button>
     </div>
     <button class="wf-thumb" data-preview-lib="${esc(key)}" aria-label="预览 ${esc(f.name)}">
@@ -1568,7 +1571,7 @@ function wallSyncSelectionUI() {
   }
   const quickTrash = document.getElementById('wf-quick-trash');
   if (quickTrash) {
-    const label = n ? `移出壁纸库（所选 ${n} 项）` : '移出壁纸库';
+    const label = n ? `选择回收方式（所选 ${n} 项）` : '选择回收方式';
     quickTrash.title = label;
     quickTrash.setAttribute('aria-label', label);
     quickTrash.disabled = !n;
@@ -1616,23 +1619,22 @@ function wallSyncSelectionUI() {
     clearBtn.title = hint;
     clearBtn.setAttribute('aria-label', hint);
   }
+  const cardKey = _wfMenuTrigger?.dataset.wallDel;
+  const cardEntry = cardKey && _wfMenuTrigger.isConnected ? wallEntryById(cardKey) : null;
+  const hasRecycleTarget = cardKey ? Boolean(cardEntry) : n > 0;
+  const recycleHasLib = cardKey ? cardEntry?.kind === 'library' : hasLib;
   const trashApp = document.getElementById('wf-batch-trash-app');
   if (trashApp) {
-    trashApp.disabled = !n;
-    trashApp.title = '';
+    trashApp.disabled = !hasRecycleTarget;
   }
   const recycle = document.getElementById('wf-recycle');
   if (recycle) {
-    recycle.disabled = !n || hasLib;
-    recycle.title = hasLib
-      ? 'Windows 回收只适用于壁纸夹文件；原图引用请使用「移出壁纸库」' : '';
+    recycle.disabled = !hasRecycleTarget || recycleHasLib;
   }
-  if (!n) {
-    const menu = document.getElementById('wf-batch-menu');
-    if (menu && !menu.hidden) {
-      menu.hidden = true;
-      document.getElementById('wf-selection-btn')?.setAttribute('aria-expanded', 'false');
-    }
+  const recycleReason = document.getElementById('wf-recycle-reason');
+  if (recycleReason) recycleReason.hidden = !recycleHasLib;
+  if (!hasRecycleTarget && _wfMenuTrigger?.dataset.wfMenu === 'wf-batch-menu') {
+    wfCloseMenus();
   }
 }
 
@@ -1684,12 +1686,14 @@ function wallClearSelection() {
 }
 window.wallClearSelection = wallClearSelection;
 
-function wallBatchResetView() {
+function wallBatchResetView(target = 'main') {
   const menu = document.getElementById('wf-batch-menu');
   if (!menu) return;
   menu.querySelectorAll('.wf-batch-view').forEach(v => {
-    v.hidden = v.dataset.wfView !== 'main';
+    v.hidden = v.dataset.wfView !== target;
   });
+  const trashBack = menu.querySelector('[data-wf-view="trash"] [data-wf-back]');
+  if (trashBack) trashBack.hidden = Boolean(_wfMenuTrigger?.dataset.wfBatchStart);
 }
 
 function wallBatchView(view) {
@@ -1697,11 +1701,9 @@ function wallBatchView(view) {
   if (!menu) return;
   const allowed = ['main', 'detail', 'favorite', 'more', 'trash'];
   const target = allowed.includes(view) ? view : 'main';
-  menu.querySelectorAll('.wf-batch-view').forEach(v => {
-    v.hidden = v.dataset.wfView !== target;
-  });
+  wallBatchResetView(target);
   if (target === 'detail') wallSyncSelectionUI();
-  const trigger = document.getElementById('wf-selection-btn');
+  const trigger = _wfMenuTrigger;
   if (trigger && !menu.hidden) wfPositionMenu(trigger, menu);
   const first = menu.querySelector(
     `.wf-batch-view[data-wf-view="${target}"] button:not([disabled])`);
@@ -1727,7 +1729,9 @@ function wallBatchAction(action, keys) {
     return;
   }
   wfCloseMenus();
-  window.__wallFocusAfterModal = 'wf-selection-btn';
+  if (action !== 'trash' && action !== 'delete') {
+    window.__wallFocusAfterModal = 'wf-selection-btn';
+  }
   wallAction(action, entries.map(wallEntryKey));
 }
 window.wallBatchAction = wallBatchAction;

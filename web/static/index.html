@@ -8,8 +8,8 @@
      换图标后必须换 URL 才会重新拉取, 否则标签页一直显示旧图标 -->
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260919a">
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=20260919a">
-<link rel="stylesheet" href="/static/style.css?v=20261201p">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201p">
+<link rel="stylesheet" href="/static/style.css?v=20261201q">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201q">
 </head>
 <body>
 
@@ -632,7 +632,9 @@
           <button id="wf-quick-fav" type="button" class="wf-quick-act"
                   aria-pressed="false" aria-label="收藏所选壁纸" title="收藏">☆</button>
           <button id="wf-quick-trash" type="button" class="wf-quick-act wf-quick-del"
-                  aria-label="移入应用回收站" title="移入应用回收站">🗑️</button>
+                  data-wf-menu="wf-batch-menu" data-wf-batch-start="trash"
+                  aria-haspopup="menu" aria-expanded="false" aria-controls="wf-batch-menu"
+                  aria-label="选择回收方式" title="选择回收方式">🗑️</button>
           <button id="wf-selection-btn" type="button" class="btn wf-selection-btn"
                   data-wf-menu="wf-batch-menu" aria-haspopup="menu" aria-expanded="false"
                   aria-controls="wf-batch-menu"><span id="wf-sel-label">已选 0 张</span><span class="wf-caret" aria-hidden="true">▾</span></button>
@@ -695,10 +697,11 @@
             <div class="wf-batch-view" data-wf-view="trash" hidden>
               <div class="wf-batch-head">
                 <button type="button" class="wf-batch-back" data-wf-back="more">‹ 返回</button>
-                <strong>移入回收站</strong>
+                <strong>选择回收方式</strong>
               </div>
-              <button id="wf-batch-trash-app" type="button" role="menuitem" onclick="wallBatchAction('trash')">移出壁纸库（可恢复）</button>
-              <button id="wf-recycle" type="button" role="menuitem" onclick="wallBatchAction('delete')">送入 Windows 回收站</button>
+              <button id="wf-batch-trash-app" type="button" role="menuitem" data-wf-recycle-action="trash">移出壁纸库（可恢复）</button>
+              <button id="wf-recycle" type="button" role="menuitem" data-wf-recycle-action="delete" aria-describedby="wf-recycle-reason">送入 Windows 回收站</button>
+              <p id="wf-recycle-reason" class="hint" hidden>所选包含图库原图引用，仅壁纸夹文件可以送入 Windows 回收站。</p>
             </div>
           </div>
         </div>
@@ -1098,10 +1101,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261201p"></script>
-<script src="/static/wallpaper-admin.js?v=20261201p"></script>
-<script src="/static/management-drawer-state.js?v=20261201p"></script>
-<script src="/static/management-toolbar.js?v=20261201p"></script>
+<script src="/static/app.js?v=20261201q"></script>
+<script src="/static/wallpaper-admin.js?v=20261201q"></script>
+<script src="/static/management-drawer-state.js?v=20261201q"></script>
+<script src="/static/management-toolbar.js?v=20261201q"></script>
 </body>
 </html>
 

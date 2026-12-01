@@ -1,17 +1,25 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-01（源码前端 `20261201p`；`dist/vixiq` 与安装版 7810 已同步为 `20261201p`，exe built_at 2026-12-01 17:55:17。已发布并推送 GitHub `dea39cd`）。
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-01。源码、候选包、`dist/vixiq` 与安装版 7810 的前端均为 `20261201q`。安装版 exe built_at 为 2026-12-01 17:55:17。GitHub 上次发布的代码版本为 `20261201p`（`dea39cd`）。
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
 
+## 20261201q 壁纸回收和刷新
+
+- 壁纸单张和批量垃圾桶共用回收菜单。文件可选移出壁纸库或送入 Windows 回收站。图库原图引用可移出壁纸库并恢复，系统回收选项禁用并显示原因。
+- 智能刷新首次点击直接旋转，按钮大小固定。前台反馈至少保持 460ms，后台核对继续异步处理。
+- 冒烟使用本次运行独立的临时目录。T210 使用仓库内的 `autotest/check_tag_category_apply_folders.py`，子进程日志按 UTF-8 读取。
+- 全量冒烟 201/201，单元测试 59/59。隔离 Edge 快捷回收、三页菜单和刷新专项通过。
+- 已核对七个前端资源、配置哈希和 7810 健康状态。回滚清单为 `_dev_runtime/backups/publish-20261201q-20261201-235418.json`，新增备份 1,210,060 字节。
+
 ## 0. 先读这三条
 
 1. **一次只改一项**。用户明确要求「我一项项跟你说」，不要一次实现多个需求。
    上一轮一口气改了 7 项，被整体回退（见 §4.1）。有歧义先问，不要自行扩大范围。
-2. **改完必须验证**：`py_compile` + 全量冒烟（当前 199 用例，必须全过，2026-11-29 已 199/199 通过），同步相应程序/资源并验收安装版；仅更新交接文档按 §2.2 核对，不重启或部署程序。
+2. **改完必须验证**。`py_compile` 和全量冒烟（当前 201 用例，必须全过）通过后，同步相应程序或资源并验收安装版。仅更新交接文档按 §2.2 核对。
 3. **不碰安全红线**（§7）：绝不自动删文件、R18 不加载真实像素、不 force push。
 
 ---
@@ -46,7 +54,7 @@
 | `core/wallpaper_lib.py` | 从图库按尺寸/比例生成壁纸 |
 | `db/store.py` | 数据访问层；`db/migrations/NNN_*.sql` 迁移 |
 | `utils/proc.py` | **所有子进程统一入口**（隐藏控制台窗口），见 §6.1 |
-| `autotest/smoke_all.py` | 全量冒烟，184 个用例；新增功能必须加断言 |
+| `autotest/smoke_all.py` | 全量冒烟，201 个用例；新增功能必须加断言 |
 
 ---
 
@@ -56,10 +64,10 @@
 
 ```powershell
 .venv\Scripts\python.exe -m py_compile web\server.py core\wallpaper_index.py
-.venv\Scripts\python.exe -m autotest.smoke_all        # 184 用例必须全过
+.venv\Scripts\python.exe -m autotest.smoke_all        # 201 用例必须全过
 ```
 
-- 冒烟无参数、跑全量约 50 秒；输出报告在 `autotest/SMOKE_REPORT.md`。
+- 冒烟无参数。20261201q 全量用例耗时约 197 秒，输出报告在 `autotest/SMOKE_REPORT.md`。
 - 只想快速验证某个用例，可直接 import 调用：
 
 ```powershell
@@ -113,8 +121,8 @@
 
 ### 3.1 版本串
 
-`index.html` 里 `style.css?v=` 与 `app.js?v=` 必须同值，**且 `autotest/smoke_all.py` 里有 4 处同样的断言**。
-改前端后一起升（当前源码 `20261201p`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
+`index.html` 里 `style.css?v=` 与 `app.js?v=` 必须同值，`autotest/smoke_all.py` 的前端版本断言也须同步。
+改前端后一起升（当前源码 `20261201q`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
 2026-11-16 新增的三个共享菜单资源同样带版本串（`management-drawer-state.js` / `management-toolbar.js` / `management-toolbar.css`）。
 
 ### 3.2 文案与风格

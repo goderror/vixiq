@@ -17687,7 +17687,8 @@ window.setLastAction = setLastAction;
 
 function paintSmartRefresh() {
   const b = $('#smart-refresh');
-  if (!b) return;
+  // 刷新进行中(disabled)时不改提示, 避免覆盖"正在更新页面"的反馈
+  if (!b || b.disabled) return;
   const a = activeAction();
   const dirty = Object.keys(_dirtyScopes).map(s => SCOPE_LABEL[s] || s);
   if (dirty.length) {
@@ -18116,9 +18117,13 @@ window.retryRefreshJob = function () {
 
 window.smartRefresh = async function () {
   const b = $('#smart-refresh');
+  // 刷新进行中重复点击直接忽略, 避免并发重入
+  if (b?.disabled) return;
+  const started = performance.now();
   const act = activeAction();
   if (b) {
     b.disabled = true;
+    b.setAttribute('aria-busy', 'true');
     b.classList.add('spin');
     b.dataset.tip = '正在更新页面';   // 点击立即反馈, 不等浮层
   }
@@ -18146,7 +18151,14 @@ window.smartRefresh = async function () {
   } catch (e) {
     toast('刷新失败: ' + e.message, 'err');
   } finally {
-    if (b) { b.disabled = false; b.classList.remove('spin'); }
+    if (b) {
+      // 至少保持 460ms 的忙碌态, 让"正在更新"的反馈不至于一闪而过
+      const remaining = 460 - (performance.now() - started);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+      b.disabled = false;
+      b.classList.remove('spin');
+      b.removeAttribute('aria-busy');
+    }
     paintSmartRefresh();
   }
 };
