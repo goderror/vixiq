@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Vixiq">
-<link rel="stylesheet" href="/static/style.css?v=20261201s">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201s">
+<link rel="stylesheet" href="/static/style.css?v=20261201u">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261201u">
 </head>
 <body>
 
@@ -547,7 +547,7 @@
           <option value="library">壁纸库</option>
         </select>
         <div class="search-box wf-search-box">
-          <input id="wf-search" type="search" placeholder="搜索壁纸…" title="可搜索文件名、作品、作品 ID、作者" aria-label="搜索壁纸（文件名、作品、作品 ID、作者）">
+          <input id="wf-search" type="search" placeholder="搜索文件名、作品、作者、标签…" title="可搜索文件名、作品、作品 ID、作者、作品标签和壁纸标签" aria-label="搜索壁纸（文件名、作品、作品 ID、作者、作品标签、壁纸标签）">
           <button id="wf-search-clear" type="button" class="input-clear wf-search-clear" hidden aria-label="清空搜索" title="清空">✕</button>
         </div>
         <div class="lib-menu-wrap wf-sort-wrap">
@@ -577,6 +577,10 @@
           <button id="wf-tools-btn" type="button" class="btn ghost wf-tools-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="wf-tools-menu">工具 <span class="wf-caret" aria-hidden="true">▾</span></button>
           <div id="wf-tools-menu" class="lib-menu wf-tools-menu" role="menu" aria-label="工具" hidden>
+            <div class="wf-menu-label">当前筛选结果</div>
+            <button id="wf-group-filtered" type="button" role="menuitem" onclick="wallGroupFiltered()">
+              <span>按当前筛选结果分组…</span><small id="wf-group-filtered-count">只处理当前筛选结果</small></button>
+            <div class="wf-menu-sep" role="separator"></div>
             <div class="wf-menu-label">文件维护</div>
             <button id="wf-scan-btn" type="button" role="menuitem" onclick="wallFilesScan(false)">
               <span>扫描归属</span><small>按文件名和相同文件内容识别壁纸夹图片</small></button>
@@ -619,6 +623,8 @@
           <select id="wf-work-filter" aria-label="按作品筛选"><option value="">全部</option></select></label>
         <label class="wf-field wf-field-group" id="wf-group-field" for="wf-group-filter"><span class="wf-field-label">分组</span>
           <select id="wf-group-filter" aria-label="按分组筛选（仅壁纸夹）" title="分组筛选仅作用于壁纸夹"><option value="">全部</option></select></label>
+        <label class="wf-field wf-field-artwork-tag" id="wf-artwork-tag-field" for="wf-artwork-tag-filter"><span class="wf-field-label">作品标签</span>
+          <select id="wf-artwork-tag-filter" aria-label="按所属作品标签筛选" title="按当前所属作品的标签精确筛选"><option value="">全部</option></select></label>
         <label class="wf-field wf-field-source" id="wf-source-field" for="wf-source-filter" hidden><span class="wf-field-label">来源</span>
           <select id="wf-source-filter" aria-label="按来源筛选">
             <option value="all">全部来源</option>
@@ -1145,10 +1151,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261201s"></script>
-<script src="/static/wallpaper-admin.js?v=20261201s"></script>
-<script src="/static/management-drawer-state.js?v=20261201s"></script>
-<script src="/static/management-toolbar.js?v=20261201s"></script>
+<script src="/static/app.js?v=20261201u"></script>
+<script src="/static/wallpaper-admin.js?v=20261201u"></script>
+<script src="/static/management-drawer-state.js?v=20261201u"></script>
+<script src="/static/management-toolbar.js?v=20261201u"></script>
 </body>
 </html>
 

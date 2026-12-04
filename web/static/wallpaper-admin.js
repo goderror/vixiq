@@ -2,6 +2,7 @@
 const WFA = {
   groups: [], page: 1, per: 80, results: [], visible: [], loading: 0,
   works: [], workSeq: 0, busy: false, sort: 'name', order: 'asc', compact: false,
+  groupSession: null, groupSeq: 0, artworkTagLost: false,
 };
 
 const WF_FILTER_LABELS = {
@@ -21,6 +22,12 @@ function wallLibraryEntries(d) {
   return (d && (d.library_entries || d.library_items)) || [];
 }
 
+// 精确作品标签只认当前所属作品的只读标签; 与同名壁纸标签分开。
+function wallEntryHasArtworkTag(f, tag) {
+  const want = String(tag || '');
+  return !want || (f.artwork_tags || []).some(t => String(t) === want);
+}
+
 // 过滤: 范围 + 归属 + 作品 + 分组 + 仅收藏 + 仅同图版本 + 来源 + 关键词。
 // 归属、分组、仅收藏对实体和图库原图共同生效; 仅同图仍只针对壁纸夹文件。
 function wallFilterEntries(d, opt) {
@@ -33,17 +40,19 @@ function wallFilterEntries(d, opt) {
   const dupeOnly = !!(opt.dupeOnly || legacy === 'dupe');
   const work = String(opt.work || '');
   const group = String(opt.group || '');
+  const artworkTag = String(opt.artworkTag || '');
   const own = ownership;
   const q = String(opt.q || '').trim().toLocaleLowerCase();
   const duplicateNames = opt.duplicateNames || new Set();
   const matchQ = f => !q || [f.name, f.title, f.source_title, f.owner_title,
-    f.artwork_id, f.author_name, f.owner_author_name,
-    f.group_name, f.rel, f.match_label, ...(f.labels || [])]
+    f.artwork_id, f.author_id, f.author_name, f.owner_author_id, f.owner_author_name,
+    f.group_name, f.rel, f.match_label, ...(f.labels || []), ...(f.artwork_tags || [])]
     .join(' ').toLocaleLowerCase().includes(q);
   const matchOwn = f => (own === 'owned' ? !!f.artwork_id
                         : own === 'orphan' ? !f.artwork_id : true);
   const matchGroup = f => (group === 'none' ? f.group_id == null
                           : group ? String(f.group_id) === group : true);
+  const matchArtworkTag = f => wallEntryHasArtworkTag(f, artworkTag);
   let list = (d.items || []).filter(f => {
     if (scope === 'library' && source === 'library') return false;
     if (!matchOwn(f)) return false;
@@ -51,6 +60,7 @@ function wallFilterEntries(d, opt) {
     if (dupeOnly && !duplicateNames.has(f.name)) return false;
     if (work && f.artwork_id !== work) return false;
     if (!matchGroup(f)) return false;
+    if (!matchArtworkTag(f)) return false;
     return matchQ(f);
   });
   if (scope === 'library' && source !== 'wall') {
@@ -61,6 +71,7 @@ function wallFilterEntries(d, opt) {
       if (dupeOnly) return false;
       if (work && f.artwork_id !== work) return false;
       if (!matchGroup(f)) return false;
+      if (!matchArtworkTag(f)) return false;
       return matchQ(f);
     });
     list = list.concat(lib);
@@ -97,6 +108,7 @@ function wallFilterCount(opt) {
   const wallOnly = opt.scope !== 'library' || opt.source === 'wall';
   return (ownership !== 'all' ? 1 : 0) + (opt.work ? 1 : 0)
     + (opt.group ? 1 : 0)
+    + (opt.artworkTag ? 1 : 0)
     + (opt.favoriteOnly || legacy === 'favorite' ? 1 : 0)
     + (wallOnly && opt.dupeOnly ? 1 : 0)
     + (opt.source && opt.source !== 'all' ? 1 : 0);
@@ -214,11 +226,14 @@ function initWallpaperToolbarLayout() {
   const ownership = document.getElementById('wf-ownership');
   const work = document.getElementById('wf-work-filter');
   const group = document.getElementById('wf-group-filter');
+  const artworkTag = document.getElementById('wf-artwork-tag-filter');
   const source = document.getElementById('wf-source-filter');
   const ownershipField = document.getElementById('wf-ownership-field')
     || ownership?.closest('.wf-field');
   const workField = document.getElementById('wf-work-field') || work?.closest('.wf-field');
   const groupField = document.getElementById('wf-group-field') || group?.closest('.wf-field');
+  const artworkTagField = document.getElementById('wf-artwork-tag-field')
+    || artworkTag?.closest('.wf-field');
   const sourceField = document.getElementById('wf-source-field') || source?.closest('.wf-field');
   const favorite = document.getElementById('wf-favorite-only');
   const dupe = document.getElementById('wf-dupe-only');
@@ -228,8 +243,9 @@ function initWallpaperToolbarLayout() {
   const summary = document.getElementById('wf-folder-summary');
   if (!primary || !searchBox || !toolsWrap || !filtersRow || !scopeGroup || !scopeSelect
       || !sortWrap || !selectAll || !clearSelection || !filterWrap || !filterMenu
-      || !ownership || !work || !group || !source || !ownershipField || !workField
-      || !groupField || !sourceField || !favorite || !dupe || !clearBtn
+      || !ownership || !work || !group || !artworkTag || !source
+      || !ownershipField || !workField
+      || !groupField || !artworkTagField || !sourceField || !favorite || !dupe || !clearBtn
       || !spacer || !selectionWrap) return;
   // ownership 包装节点没有专用 id 时补一个, 便于移动
   if (!ownershipField.id) ownershipField.id = 'wf-ownership-field';
@@ -239,7 +255,7 @@ function initWallpaperToolbarLayout() {
   filterGroup.className = 'wf-filter-group';
   filterGroup.setAttribute('role', 'group');
   filterGroup.setAttribute('aria-label', '筛选条件');
-  filterGroup.append(ownershipField, workField, groupField, sourceField,
+  filterGroup.append(ownershipField, workField, groupField, artworkTagField, sourceField,
     favorite, dupe, clearBtn);
 
   // 已选菜单移出会随收起态隐藏的 .management-main, 让分页行的「已选 N」
@@ -475,6 +491,13 @@ window.wallClearWorkFilter = function () {
   wallSyncFiltersUI();
   wallFilesPaint();
 };
+window.wallClearArtworkTagFilter = function () {
+  const el = document.getElementById('wf-artwork-tag-filter');
+  if (el) el.value = '';
+  WFA.page = 1;
+  wallSyncFiltersUI();
+  wallFilesPaint();
+};
 window.wallScanShortcut = function (which) {
   wfCloseMenus();
   // 从图库原图/混排点扫描摘要时, 先回到壁纸夹来源, 再载入可编辑视图;
@@ -489,6 +512,8 @@ window.wallScanShortcut = function (which) {
   if (work) work.value = '';
   const group = document.getElementById('wf-group-filter');
   if (group) group.value = '';
+  const artworkTag = document.getElementById('wf-artwork-tag-filter');
+  if (artworkTag) artworkTag.value = '';
   if (which === 'dupe') {
     WF_DUPE_ONLY = true;
     WF_FAV_ONLY = false;
@@ -510,7 +535,7 @@ window.wallClearFilters = function () {
   WF_FAV_ONLY = false;
   WF_DUPE_ONLY = false;
   WF_SOURCE = 'all';
-  ['wf-work-filter', 'wf-group-filter'].forEach(id => {
+  ['wf-work-filter', 'wf-group-filter', 'wf-artwork-tag-filter'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -526,15 +551,17 @@ function wallSyncFiltersUI() {
   const workEl = document.getElementById('wf-work-filter');
   const groupEl = document.getElementById('wf-group-filter');
   const sourceEl = document.getElementById('wf-source-filter');
+  const tagEl = document.getElementById('wf-artwork-tag-filter');
   const work = workEl?.value || '';
   const group = groupEl?.value || '';
+  const artworkTag = tagEl?.value || '';
   const source = WF_SCOPE === 'library' ? (sourceEl?.value || 'all') : 'all';
-  // 仅同图版本仍是壁纸夹专用条件; 归属、收藏、分组对全部来源生效
+  // 仅同图版本仍是壁纸夹专用条件; 归属、收藏、分组、作品标签对全部来源生效
   const wallOnly = WF_SCOPE !== 'library' || source === 'wall';
   const paused = !wallOnly && WF_DUPE_ONLY;
   const n = wallFilterCount({ scope: WF_SCOPE,
     ownership: WF_FILTER, work,
-    group,
+    group, artworkTag,
     favoriteOnly: WF_FAV_ONLY,
     dupeOnly: WF_DUPE_ONLY,
     source });
@@ -579,18 +606,30 @@ function wallSyncFiltersUI() {
   const clear = document.getElementById('wf-clear-filters');
   if (clear) clear.hidden = n === 0;
   // 闭合下拉限宽后长名称会省略: title 提供查看全名的方式
-  ['wf-work-filter', 'wf-group-filter', 'wf-source-filter', 'wf-ownership'].forEach(id => {
+  ['wf-work-filter', 'wf-group-filter', 'wf-source-filter', 'wf-ownership',
+   'wf-artwork-tag-filter'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     el.title = el.selectedOptions?.[0]?.textContent || el.options?.[0]?.textContent || '';
   });
-  const conflict = wallOnly && WF_FILTER === 'orphan' && !!work;
+  const conflictWork = WF_FILTER === 'orphan' && !!work;
+  const conflictTag = WF_FILTER === 'orphan' && !!artworkTag;
+  const conflict = conflictWork || conflictTag;
+  const tagLost = !!artworkTag && WFA.artworkTagLost;
   const hint = document.getElementById('wf-filter-hint');
   if (hint) {
-    hint.hidden = !(conflict || paused);
+    hint.hidden = !(conflict || paused || tagLost);
     if (conflict) {
-      hint.innerHTML = '「未归属」与作品条件互斥，当前不会命中结果。'
-        + '<button type="button" onclick="wallClearWorkFilter()">解除作品条件</button>';
+      const names = [conflictWork ? '作品条件' : '',
+                     conflictTag ? '作品标签条件' : ''].filter(Boolean).join('、');
+      hint.innerHTML = `「未归属」与${names}互斥，当前不会命中结果。`
+        + (conflictWork
+          ? '<button type="button" onclick="wallClearWorkFilter()">解除作品条件</button>' : '')
+        + (conflictTag
+          ? '<button type="button" onclick="wallClearArtworkTagFilter()">解除作品标签条件</button>' : '');
+    } else if (tagLost) {
+      hint.innerHTML = `作品标签「${esc(artworkTag)}」当前 0 项；清除后才回到全部。`
+        + '<button type="button" onclick="wallClearArtworkTagFilter()">清除作品标签</button>';
     } else if (paused) {
       hint.innerHTML = '当前来源不是「壁纸夹文件」，仅同图版本条件已暂停；'
         + '切回该来源后自动恢复，条件没有被清空。';
@@ -870,8 +909,8 @@ function wallFilesEnter() {
     root.addEventListener('change', e => {
       if (e.target.matches('input[data-name]')) wallFilesToggle(e.target);
       if (e.target.matches('input[data-lib-id]')) wallLibToggle(e.target);
-      if (['wf-work-filter', 'wf-group-filter', 'wf-source-filter', 'wf-ownership']
-          .includes(e.target.id)) {
+      if (['wf-work-filter', 'wf-group-filter', 'wf-artwork-tag-filter',
+           'wf-source-filter', 'wf-ownership'].includes(e.target.id)) {
         if (e.target.id === 'wf-ownership') WF_FILTER = e.target.value;
         if (e.target.id === 'wf-source-filter') WF_SOURCE = e.target.value;
         WFA.page = 1;
@@ -943,7 +982,11 @@ async function wallFilesLoad() {
     const works = new Map();
     const addWork = x => {
       if (!x.artwork_id) return;
-      const w = works.get(x.artwork_id) || { title: x.owner_title || x.title, n: 0 };
+      const w = works.get(x.artwork_id) || {
+        title: x.owner_title || x.title,
+        author_name: x.owner_author_name || x.author_name || '',
+        n: 0,
+      };
       w.n++;
       works.set(x.artwork_id, w);
     };
@@ -994,6 +1037,9 @@ function wallFilesCard(f) {
 function wallLibraryCard(f) {
   const key = f.entry_id;
   const owner = f.artwork_id ? `${f.owner_title || f.artwork_id}${f.page_num == null ? ' · 已关联作品 · 未指定具体图片' : ' · 第 ' + (f.page_num + 1) + ' 张'}` : '未归属';
+  const authorLine = f.owner_author_name && f.owner_author_name !== f.author_name
+    ? `归属 ${f.owner_author_name} · 来源 ${f.author_name || '未知'}`
+    : (f.owner_author_name || f.author_name || '');
   const status = f.source_status === 'missing' ? '来源文件缺失'
     : f.source_status === 'outside' ? '来源不在图库根内' : '';
   const available = (f.source_status == null || f.source_status === 'ok') && !!f.thumb;
@@ -1017,7 +1063,7 @@ function wallLibraryCard(f) {
       ${f.current ? '<span class="wf-cur">当前桌面</span>' : ''}</button>
     <div class="wf-meta"><div class="wf-name">${f.favorite ? '★ ' : ''}${esc(f.name)}</div>
       <div class="wf-line">${esc(owner)}</div>
-      <div class="wf-line">${esc(f.author_name || '')} ${fmtSize(f.size)} · ${esc(f.format || '')}</div>
+      <div class="wf-line">${esc(authorLine)} ${fmtSize(f.size)} · ${esc(f.format || '')}</div>
       <div class="wf-badges"><span class="wf-tag lib">图库原图</span><span class="wf-tag ${f.artwork_id ? '' : 'orphan'}">${esc(f.group_name || '未分组')}</span>${(f.labels || []).map(t => `<span class="wf-tag">${esc(t)}</span>`).join('')}${status ? `<span class="wf-tag missing">${esc(status)}</span>` : ''}</div>
     </div></article>`;
 }
@@ -1066,6 +1112,8 @@ function wallLibraryDetails(entryId) {
     <p>来源：图库原图 · 壁纸侧信息独立保存，不修改图库文件与作品元数据</p>
     <p>来源作品：${esc(srcOwner)}</p>
     <p>壁纸归属：${esc(owner)}（${esc(ownerMode)}）</p>
+    <p>归属作者：${esc(f.owner_author_name || '无')}</p>
+    <p>作品标签（只读）：${esc((f.artwork_tags || []).join('、') || '无')}</p>
     <p>自定义分组：${esc(f.group_name || '未分组')}</p>
     <p>壁纸标签：${esc((f.labels || []).join('、') || '无')}</p>
     <p>来源状态：${esc(status)}</p>
@@ -1155,6 +1203,32 @@ function wallSyncFolderSummary(d) {
   }
 }
 
+// 作品标签选项按当前范围/来源和其他筛选的命中项计数; 当前所选标签本身不参与计数。
+// 选中标签在当前结果中消失时保留选项并显示 0 项, 由用户显式清除, 不自动扩大范围。
+function wallSyncArtworkTagOptions(baseList) {
+  const el = document.getElementById('wf-artwork-tag-filter');
+  if (!el) return;
+  const selected = el.value;
+  const counts = new Map();
+  (baseList || []).forEach(f => {
+    new Set((f.artwork_tags || []).map(t => String(t).trim()).filter(Boolean))
+      .forEach(t => counts.set(t, (counts.get(t) || 0) + 1));
+  });
+  const rows = [...counts].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))
+    .map(([t, n]) => `<option value="${esc(t)}">${esc(t)} · ${n} 项</option>`);
+  const lost = !!selected && !counts.has(selected);
+  if (lost) {
+    rows.unshift(`<option value="${esc(selected)}">${esc(selected)} · 0 项</option>`);
+  }
+  const html = '<option value="">全部</option>' + rows.join('');
+  if (el.dataset.wfTagOptions !== html) {
+    el.innerHTML = html;
+    el.dataset.wfTagOptions = html;
+  }
+  el.value = selected;
+  WFA.artworkTagLost = lost;
+}
+
 function wallFilesPaint() {
   if (!WFD) return;
   const d = WFD;
@@ -1170,14 +1244,21 @@ function wallFilesPaint() {
   const duplicateNames = new Set((d.groups || []).flatMap(g => g.files));
   const wallOnlyActive = WF_SCOPE !== 'library'
     || (WF_SCOPE === 'library' && WF_SOURCE === 'wall');
-  const list = wallSortEntries(wallFilterEntries(d, {
+  const tagSelect = document.getElementById('wf-artwork-tag-filter');
+  const artworkTag = tagSelect ? tagSelect.value : '';
+  // 标签计数忽略当前选中标签, 但应用范围、来源、搜索和其他筛选。
+  const baseList = wallFilterEntries(d, {
     scope: WF_SCOPE, ownership: WF_FILTER,
     favoriteOnly: WF_FAV_ONLY, dupeOnly: WF_DUPE_ONLY,
     work: $('#wf-work-filter').value,
     group: $('#wf-group-filter').value,
     source: WF_SCOPE === 'library' ? WF_SOURCE : 'all',
     q, duplicateNames,
-  }), WFA.sort, WFA.order);
+  });
+  wallSyncArtworkTagOptions(baseList);
+  const list = wallSortEntries(artworkTag
+    ? baseList.filter(f => wallEntryHasArtworkTag(f, artworkTag))
+    : baseList, WFA.sort, WFA.order);
   WFA.results = list;
   const pages = Math.max(1, Math.ceil(list.length / WFA.per));
   WFA.page = Math.max(1, Math.min(WFA.page, pages));
@@ -1201,6 +1282,7 @@ function wallFilesPaint() {
     const filterN = wallFilterCount({ scope: WF_SCOPE, ownership: WF_FILTER,
       work: $('#wf-work-filter').value,
       group: $('#wf-group-filter').value,
+      artworkTag: $('#wf-artwork-tag-filter')?.value || '',
       favoriteOnly: WF_FAV_ONLY,
       dupeOnly: WF_DUPE_ONLY,
       source: WF_SCOPE === 'library' ? WF_SOURCE : 'all' });
@@ -1252,6 +1334,17 @@ function wallFilesPaint() {
   if (pagerInner) {
     pagerInner.innerHTML = `<span class="pager-total" title="${esc(fullTotal)}">${totalText}</span><button id="wf-scan-chip" type="button" class="wf-scan-chip" onclick="wallScanShowTask()" hidden></button><button id="wf-collapsed-sel" type="button" class="wf-collapsed-sel" data-wf-menu="wf-batch-menu" aria-haspopup="menu" aria-controls="wf-batch-menu" aria-expanded="false" hidden></button>${pagerNav}`;
   }
+  const filteredGroup = document.getElementById('wf-group-filtered');
+  if (filteredGroup) {
+    filteredGroup.disabled = !list.length;
+    filteredGroup.setAttribute('aria-disabled', list.length ? 'false' : 'true');
+    const filteredCount = document.getElementById('wf-group-filtered-count');
+    if (filteredCount) {
+      filteredCount.textContent = list.length
+        ? `只处理当前筛选结果 ${list.length} 项`
+        : '当前筛选没有可分组的壁纸';
+    }
+  }
   wallSyncSelectionUI();
   wallSyncFiltersUI();
   wallSyncSortUI();
@@ -1302,6 +1395,18 @@ function wallEntryById(id) {
       || (WFD?.library_entries || []).find(f => f.entry_id === key) || null;
   }
   return null;
+}
+
+// 大名单入口只建一次索引: 选中快照逐项 O(1) 解析, 不再对 5000 项做多次线性 find。
+function wallEntryIndex() {
+  const idx = new Map();
+  (WFD?.items || []).forEach(f => idx.set('file:' + f.name, f));
+  wallLibraryEntries(WFD).forEach(f => idx.set(wallEntryKey(f), f));
+  (WFD?.library_items || []).forEach(f => {
+    const key = wallEntryKey(f);
+    if (!idx.has(key)) idx.set(key, f);
+  });
+  return idx;
 }
 
 function wallSelectedKeys() {
@@ -1712,13 +1817,32 @@ function wallBatchView(view) {
 window.wallBatchView = wallBatchView;
 
 function wallBatchAction(action, keys) {
+  if (WFA.busy) return;
+  if (action === 'group') {
+    wallGroupDropIfClosed();
+    const requested = keys && keys.length ? keys.slice() : wallSelectedKeys();
+    if (WFA.groupSession && !WFA.groupSession.cancelled) {
+      (document.getElementById('wf-edit-group')
+        || document.getElementById('wf-save'))?.focus();
+      return;
+    }
+    wfCloseMenus();
+    window.__wallFocusAfterModal = wallSelectedKeys().length ? 'wf-selection-btn' : 'wf-tools-btn';
+    wallAction('group', requested);
+    return;
+  }
   const requested = keys && keys.length ? keys : wallSelectedKeys();
   if (requested.length > WALL_TARGET_LIMIT) {
     toast(`一次最多处理 ${WALL_TARGET_LIMIT} 项，请减少选择`, 'err');
     return;
   }
-  const entries = requested.map(wallEntryById).filter(Boolean);
-  const missing = requested.filter(key => !wallEntryById(key));
+  const index = wallEntryIndex();
+  const entries = [];
+  const missing = [];
+  for (const key of requested) {
+    const f = index.get(String(key));
+    if (f) entries.push(f); else missing.push(key);
+  }
   if (missing.length) {
     toast(`有 ${missing.length} 项壁纸条目已失效：${missing.slice(0, 5).join('、')}`
       + '。请取消这些选择后重试', 'err');
@@ -1877,6 +2001,8 @@ function wallDetails(name) {
   wallModal('壁纸详情与操作', `<div class="wf-detail"><img class="wf-detail-img" src="${esc(safeThumb(f.thumb, f))}" alt="壁纸预览"><div>
     <strong>${esc(f.name)}</strong><p>${f.width} × ${f.height} · ${fmtSize(f.size)} · ${esc(f.format)}</p>
     <p>所属作品：${esc(owner)}</p>
+    <p>作品作者：${esc(f.author_name || '无')}</p>
+    <p>作品标签（只读）：${esc((f.artwork_tags || []).join('、') || '无')}</p>
     <p>自定义分组：${esc(f.group_name || '未分组')}</p><p>壁纸标签：${esc((f.labels || []).join('、') || '无')}</p>
     <p class="wf-path-text">完整路径：${esc(f.path || f.dir || '')}${f.path || f.dir ? '' : esc(f.name)}</p>
     <button id="wf-detail-copy" type="button" class="btn ghost">复制完整路径</button>
@@ -1891,12 +2017,377 @@ function wallDetails(name) {
   if (copyBtn) copyBtn.onclick = () => wallCopyText(f.path || f.dir || f.name, '已复制完整路径');
 }
 
+// ---- 批量分组: 同步会话锁 + 首击轻量表单 + 后台 prepare ----
+// 会话号只认当前弹窗; 取消/离开或新会话会让迟到 prepare 回包失效。
+function wallGroupDropIfClosed() {
+  const s = WFA.groupSession;
+  if (s && !s.cancelled && !opModalSame(s.modalSeq)) {
+    s.cancelled = true;
+    WFA.groupSession = null;
+  }
+}
+
+function wallGroupSessionValid(session) {
+  return !!(session && !session.cancelled && WFA.groupSession === session
+    && opModalSame(session.modalSeq));
+}
+
+function wallGroupSetState(session, text, isError) {
+  const el = document.getElementById('wf-group-state');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('err-text', !!isError);
+  el.setAttribute('aria-busy', session.state === 'preparing' ? 'true' : 'false');
+}
+
+function wallGroupSyncSave(session) {
+  const btn = document.getElementById('wf-save');
+  if (!btn) return;
+  const sel = document.getElementById('wf-edit-group');
+  const valid = session.state === 'ready' && !!session.stable
+    && sel && sel.value !== '__mixed__';
+  btn.disabled = !valid;
+  btn.textContent = session.state === 'saving' ? '写入中…' : '保存';
+}
+
+function wallGroupTargetStats(entries) {
+  const resultKeys = new Set((WFA.results || []).map(wallEntryKey));
+  const visibleKeys = new Set((WFA.visible || []).map(wallEntryKey));
+  let inPage = 0, otherPage = 0, outFilter = 0;
+  (entries || []).forEach(f => {
+    const key = wallEntryKey(f);
+    if (visibleKeys.has(key)) inPage++;
+    else if (resultKeys.has(key)) otherPage++;
+    else outFilter++;
+  });
+  return { inPage, otherPage, outFilter };
+}
+
+function wallGroupSummaryText(entries) {
+  const stats = wallGroupTargetStats(entries);
+  const total = (entries || []).length;
+  const libs = (entries || []).filter(f => f.kind === 'library').length;
+  return `本次 ${total} 项：壁纸夹文件 ${total - libs} 个 · 图库原图 ${libs} 个；`
+    + `本页 ${stats.inPage} · 其他页 ${stats.otherPage} · 筛选外 ${stats.outFilter}`;
+}
+
+function wallGroupFormHtml(session, mixed, selected) {
+  const total = session.entries.size;
+  const entries = [...session.entries.values()];
+  const stats = wallGroupTargetStats(entries);
+  const opts = WFA.groups.map(g => `<option value="${g.id}"`
+    + `${String(g.id) === selected ? ' selected' : ''}>${esc(g.name)}</option>`).join('');
+  return `<div class="hint" id="wf-group-summary">${esc(wallGroupSummaryText(entries))}</div>
+    <label class="wf-form-row">目标分组<select id="wf-edit-group" aria-label="目标分组">
+      ${mixed ? '<option value="__mixed__" selected>多个分组，请选择</option>' : ''}
+      <option value=""${selected === '' ? ' selected' : ''}>未分组</option>${opts}
+    </select></label>
+    <p id="wf-group-state" class="hint" aria-live="polite" aria-busy="true">正在核对 ${total} 项目标…</p>
+    <div id="wf-group-targets" hidden></div>
+    <div class="modal-actions" style="flex-wrap:wrap">
+      <button type="button" class="btn ghost" onclick="wallGroupCancel()">取消</button>
+      <button type="button" class="btn" id="wf-group-retry" hidden onclick="wallGroupRetry()">重试核对</button>
+      ${stats.outFilter ? '<button type="button" class="btn ghost" id="wf-group-only-filtered" onclick="wallGroupOnlyFiltered()">仅处理当前筛选结果</button>' : ''}
+      <button type="button" class="btn" id="wf-group-view" onclick="wallGroupToggleTargets()">查看全部目标</button>
+      <button type="button" id="wf-save" class="btn accent" disabled>保存</button>
+    </div>`;
+}
+
+async function wallGroupPrepare(session) {
+  if (!wallGroupSessionValid(session)) return;
+  const attempt = ++session.attempt;
+  session.state = 'preparing';
+  session.stable = null;
+  session.error = '';
+  const retry = document.getElementById('wf-group-retry');
+  if (retry) retry.hidden = true;
+  wallGroupSetState(session, `正在核对 ${session.entries.size} 项目标…`);
+  wallGroupSyncSave(session);
+  try {
+    const stable = await wallPrepareEntries([...session.entries.values()]);
+    if (!wallGroupSessionValid(session) || session.attempt !== attempt) return;
+    session.stable = stable;
+    session.state = 'ready';
+    wallGroupSetState(session, `目标已核对：${stable.length} 项。保存时只写入一次。`);
+  } catch (e) {
+    if (!wallGroupSessionValid(session) || session.attempt !== attempt) return;
+    session.state = 'error';
+    session.error = e.message || String(e);
+    wallGroupSetState(session,
+      `核对失败：${session.error}；选择已保留，可重试核对。`, true);
+    if (retry) retry.hidden = false;
+  }
+  wallGroupSyncSave(session);
+}
+
+function wallGroupRetry() {
+  const s = WFA.groupSession;
+  if (!s || s.state === 'saving' || WFA.busy) return;
+  s.id = ++WFA.groupSeq;
+  s.state = 'preparing';
+  s.stable = null;
+  wallGroupPrepare(s);
+}
+
+function wallGroupCancel() {
+  const s = WFA.groupSession;
+  if (s && (s.state === 'saving' || WFA.busy)) {
+    toast('正在写入分组，请等待完成', 'info');
+    return;
+  }
+  if (s) s.cancelled = true;
+  WFA.groupSession = null;
+  ++WFA.workSeq;
+  closeLibModal();
+}
+
+function wallGroupTargetsPage(page) {
+  const s = WFA.groupSession;
+  const box = document.getElementById('wf-group-targets');
+  if (!s || !box) return;
+  const all = [...s.entries.values()];
+  const per = 100;
+  const pages = Math.max(1, Math.ceil(all.length / per));
+  const p = Math.min(Math.max(1, page | 0), pages);
+  const resultKeys = new Set((WFA.results || []).map(wallEntryKey));
+  const visibleKeys = new Set((WFA.visible || []).map(wallEntryKey));
+  const rows = all.slice((p - 1) * per, p * per).map((f, i) => {
+    const key = wallEntryKey(f);
+    const tag = visibleKeys.has(key) ? '本页'
+      : resultKeys.has(key) ? '其他页' : '筛选外';
+    const kind = f.kind === 'library' ? '图库原图' : '壁纸夹文件';
+    return `<div><span>${(p - 1) * per + i + 1}. ${esc(f.name)}`
+      + `${f.current ? ' · 当前桌面' : ''}</span>`
+      + `<small>${kind} · ${tag} · ${fmtSize(f.size)}</small></div>`;
+  }).join('');
+  box.innerHTML = `<div class="wf-target-list">${rows}</div>
+    <div class="hint" style="display:flex;gap:8px;align-items:center;justify-content:center">
+      <button type="button" class="btn" onclick="wallGroupTargetsPage(${p - 1})"${p <= 1 ? ' disabled' : ''}>上一页</button>
+      <span>第 ${p}/${pages} 页 · 共 ${all.length} 项</span>
+      <button type="button" class="btn" onclick="wallGroupTargetsPage(${p + 1})"${p >= pages ? ' disabled' : ''}>下一页</button>
+    </div>`;
+}
+
+function wallGroupToggleTargets() {
+  const box = document.getElementById('wf-group-targets');
+  const btn = document.getElementById('wf-group-view');
+  if (!box) return;
+  const show = box.hidden;
+  box.hidden = !show;
+  if (btn) btn.textContent = show ? '收起目标名单' : '查看全部目标';
+  if (show) wallGroupTargetsPage(1);
+}
+
+async function wallGroupSave(session) {
+  if (!wallGroupSessionValid(session) || WFA.busy || session.state === 'saving') return;
+  if (session.state !== 'ready' || !session.stable) {
+    wallError(new Error('目标尚未核对完成，请先重试核对'));
+    return;
+  }
+  const sel = document.getElementById('wf-edit-group');
+  if (!sel || sel.value === '__mixed__') {
+    wallError(new Error('请选择目标分组'));
+    return;
+  }
+  const gid = sel.value ? Number(sel.value) : null;
+  const mask = document.getElementById('lib-modal');
+  session.state = 'saving';
+  wallGroupSetState(session, '准备完成，正在写入分组…');
+  wallGroupSyncSave(session);
+  WFA.busy = true;
+  if (mask) mask.dataset.wallBusy = '1';
+  try {
+    const ctl = await window.runWithProgress({
+      key: 'wall-group-save', host: '#wf-modal-progress',
+      label: '移动壁纸分组', unit: '项',
+      scanText: '正在写入分组…',
+      request: {
+        run: () => wallPost('/api/wallpaper/entries/edit', {
+          entry_ids: session.keys, targets: session.stable,
+          wall_dir: session.wallDir, group_id: gid }),
+        timeout: 180000,
+      },
+      onDone: () => {},
+      onError: () => {},
+    });
+    const r = ctl && ctl.result;
+    if (!r) throw new Error((ctl && ctl.error) || '写入分组失败');
+    session.cancelled = true;
+    if (WFA.groupSession === session) WFA.groupSession = null;
+    ++WFA.workSeq;
+    if (mask) delete mask.dataset.wallBusy;
+    WFA.busy = false;
+    // 写入期间若用户已开别的弹窗, 只收尾本会话, 不关闭别人的弹窗
+    if (opModalSame(session.modalSeq)) closeLibModal();
+    await wallFilesLoad();
+    loadTrashBadge();
+    toast(`已移动 ${session.entries.size} 项壁纸到${gid ? '分组' : '未分组'}`, 'ok');
+  } catch (e) {
+    session.state = 'error';
+    session.stable = null;
+    if (opModalSame(session.modalSeq)) {
+      wallGroupSetState(session, `写入失败：${e.message}；请重试核对后再保存。`, true);
+      const retry = document.getElementById('wf-group-retry');
+      if (retry) retry.hidden = false;
+      wallError(e);
+    } else {
+      toast('壁纸分组写入失败: ' + (e.message || String(e)), 'err');
+    }
+  } finally {
+    if (mask) delete mask.dataset.wallBusy;
+    WFA.busy = false;
+    if (WFA.groupSession === session && opModalSame(session.modalSeq)) {
+      wallGroupSyncSave(session);
+    }
+  }
+}
+
+function wallGroupBatch(entries, keys) {
+  wallGroupDropIfClosed();
+  if (WFA.groupSession && !WFA.groupSession.cancelled) {
+    const sel = document.getElementById('wf-edit-group');
+    (sel || document.getElementById('wf-save'))?.focus();
+    return;
+  }
+  const entriesMap = new Map();
+  entries.forEach(f => entriesMap.set(wallEntryKey(f), f));
+  const session = {
+    id: ++WFA.groupSeq, keys: [...entriesMap.keys()], entries: entriesMap,
+    wallDir: WFD?.dir || '', state: 'preparing', stable: null,
+    modalSeq: 0, attempt: 0, cancelled: false, error: '',
+  };
+  WFA.groupSession = session;
+  const groupIds = [...new Set([...entriesMap.values()]
+    .map(f => f.group_id == null ? '' : String(f.group_id)))];
+  const mixed = entriesMap.size > 1 && groupIds.length > 1;
+  let selected = mixed ? '__mixed__' : (groupIds[0] || '');
+  if (!mixed && selected && !WFA.groups.some(g => String(g.id) === selected)) {
+    selected = '';
+  }
+  wallModal(`移动 ${entriesMap.size} 项壁纸到分组`,
+    wallGroupFormHtml(session, mixed, selected));
+  session.modalSeq = opModalSeq();
+  const sel = document.getElementById('wf-edit-group');
+  if (sel) {
+    sel.value = selected;
+    sel.addEventListener('change', () => wallGroupSyncSave(session));
+  }
+  wallGroupSyncSave(session);
+  const save = document.getElementById('wf-save');
+  if (save) save.onclick = () => wallGroupSave(session);
+  wallGroupPrepare(session);
+}
+
+window.wallGroupCancel = wallGroupCancel;
+window.wallGroupRetry = wallGroupRetry;
+window.wallGroupToggleTargets = wallGroupToggleTargets;
+window.wallGroupTargetsPage = wallGroupTargetsPage;
+
+// 普通批量分组仍可处理跨页/筛选外选择; 这里只把会话目标收窄到当前筛选结果。
+function wallGroupOnlyFiltered() {
+  const s = WFA.groupSession;
+  if (!s || s.cancelled || s.state === 'saving' || WFA.busy) return;
+  const resultKeys = new Set((WFA.results || []).map(wallEntryKey));
+  const kept = [...s.entries.entries()].filter(([k]) => resultKeys.has(k));
+  if (kept.length === s.entries.size) {
+    toast('当前目标都在筛选结果内', 'info');
+    return;
+  }
+  if (!kept.length) {
+    toast('当前筛选没有可处理的目标', 'info');
+    return;
+  }
+  s.entries = new Map(kept);
+  s.keys = kept.map(([k]) => k);
+  // 取消在途核对: 旧回包按 attempt 丢弃, 再按新目标重新准备
+  s.attempt++;
+  s.stable = null;
+  s.error = '';
+  const onlyBtn = document.getElementById('wf-group-only-filtered');
+  if (onlyBtn) onlyBtn.remove();
+  const title = document.getElementById('lib-modal-title');
+  if (title) title.textContent = `移动 ${s.entries.size} 项壁纸到分组`;
+  const summary = document.getElementById('wf-group-summary');
+  if (summary) summary.textContent = wallGroupSummaryText([...s.entries.values()]);
+  const sel = document.getElementById('wf-edit-group');
+  const groupIds = [...new Set([...s.entries.values()]
+    .map(f => f.group_id == null ? '' : String(f.group_id)))];
+  if (sel && sel.value === '__mixed__' && groupIds.length === 1
+      && (!groupIds[0] || WFA.groups.some(g => String(g.id) === groupIds[0]))) {
+    sel.value = groupIds[0];
+  }
+  const box = document.getElementById('wf-group-targets');
+  if (box && !box.hidden) wallGroupTargetsPage(1);
+  wallGroupPrepare(s);
+}
+window.wallGroupOnlyFiltered = wallGroupOnlyFiltered;
+
+// 按当前筛选结果分组: 固定本次结果清单, 复用同一分组会话与确认/写入流程。
+window.wallGroupFiltered = function () {
+  if (WFA.busy) return;
+  const entries = (WFA.results || []).slice();
+  if (!entries.length) {
+    toast('当前筛选没有可分组的壁纸', 'info');
+    return;
+  }
+  wallBatchAction('group', entries.map(wallEntryKey));
+};
+
+// 离开壁纸页: 未提交的分组会话立即失效并关窗; 已提交写入保留归属, 由进度任务自行收尾。
+document.addEventListener('vixiq:tab-change', e => {
+  const s = WFA.groupSession;
+  if (!s || s.cancelled) return;
+  const name = e && e.detail && e.detail.name;
+  if (name === 'wallpapers' || s.state === 'saving') return;
+  s.cancelled = true;
+  WFA.groupSession = null;
+  ++WFA.workSeq;
+  if (opModalSame(s.modalSeq)) closeLibModal();
+});
+
 async function wallAction(action, explicit) {
   if (WFA.busy) return;
-  const keys = explicit && explicit.length ? explicit : wallSelectedKeys();
-  const entries = keys.map(wallEntryById).filter(Boolean);
+  wallGroupDropIfClosed();
+  const requested = explicit && explicit.length ? explicit : wallSelectedKeys();
+  if (action === 'group') {
+    if (WFA.groupSession && !WFA.groupSession.cancelled) {
+      (document.getElementById('wf-edit-group')
+        || document.getElementById('wf-save'))?.focus();
+      return;
+    }
+    if (requested.length > WALL_TARGET_LIMIT) {
+      toast(`一次最多处理 ${WALL_TARGET_LIMIT} 项，请减少选择`, 'err');
+      return;
+    }
+    const index = wallEntryIndex();
+    const groupEntries = [];
+    const groupMissing = [];
+    for (const key of requested) {
+      const f = index.get(String(key));
+      if (f) groupEntries.push(f); else groupMissing.push(key);
+    }
+    if (groupMissing.length) {
+      toast(`有 ${groupMissing.length} 项壁纸条目已失效：${groupMissing.slice(0, 5).join('、')}`
+        + '。请刷新列表后重试', 'err');
+      return;
+    }
+    if (!groupEntries.length) return;
+    wallGroupBatch(groupEntries, requested);
+    return;
+  }
+  if (WFA.groupSession) {
+    WFA.groupSession.cancelled = true;
+    WFA.groupSession = null;
+  }
+  const keys = requested;
+  const index = wallEntryIndex();
+  const entries = [];
+  const missing = [];
+  for (const key of keys) {
+    const f = index.get(String(key));
+    if (f) entries.push(f); else missing.push(key);
+  }
   if (!entries.length) return;
-  const missing = keys.filter(key => !wallEntryById(key));
   if (missing.length) {
     toast(`有 ${missing.length} 项壁纸条目已失效：${missing.slice(0, 5).join('、')}`
       + '。请刷新列表后重试', 'err');
@@ -1998,17 +2489,6 @@ async function wallAction(action, explicit) {
     };
     wallBindSave(() => { if ($('#wf-owner').selectedIndex < 0) throw new Error('请选择目标作品或解除归属'); return postEdit({ artwork_id: $('#wf-owner').value, page_num: $('#wf-owner-page').value === '' ? null : Number($('#wf-owner-page').value) }); });
     search(); return;
-  }
-  if (action === 'group') {
-    const groupIds = new Set(entries.map(f => f.group_id == null ? '' : String(f.group_id)));
-    const mixed = entries.length > 1 && groupIds.size > 1;
-    wallModal(`移动 ${entries.length} 项壁纸到分组`, `${wallTargetManifest(entries)}<label class="wf-form-row">目标分组<select id="wf-edit-group">${mixed ? '<option value="__mixed__" selected>多个分组，请选择</option>' : ''}<option value="">未分组</option>${WFA.groups.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label><p class="hint">分组调整不改变所属作品，实体与原图分别保存。</p>${wallFooter()}`);
-    if (!mixed && entries.length === 1) $('#wf-edit-group').value = first.group_id || '';
-    wallBindSave(() => {
-      const v = $('#wf-edit-group').value;
-      if (v === '__mixed__') throw new Error('请选择目标分组');
-      return postEdit({ group_id: v ? Number(v) : null });
-    }); return;
   }
   if (action === 'labels') {
     if (entries.length === 1) wallLabelsEditor(first, stable);
@@ -2335,12 +2815,17 @@ async function wallTrashLibAct(action, ids, skipConfirm) {
     });
   } finally { WFA.busy = false; }
 }
+let _wallTrashAllBusy = false;
 async function wallTrashAll(action) {
+  if (_wallTrashAllBusy) return;
   const files = wallTrashItems.length, libs = wallTrashLibItems.length;
   if (!files && !libs) return;
   if (!confirm(action === 'restore'
     ? `恢复全部 ${files} 个文件和 ${libs} 项原图引用？`
     : `将全部 ${files} 个文件送入 Windows 回收站，并移除 ${libs} 项原图引用的壁纸记录？图库源文件不会删除。`)) return;
-  if (files) await wallTrashAct(action, wallTrashItems.map(x => x.id), true);
-  if (libs) await wallTrashLibAct(action, wallTrashLibItems.map(x => x.entry_id), true);
+  _wallTrashAllBusy = true;
+  try {
+    if (files) await wallTrashAct(action, wallTrashItems.map(x => x.id), true);
+    if (libs) await wallTrashLibAct(action, wallTrashLibItems.map(x => x.entry_id), true);
+  } finally { _wallTrashAllBusy = false; }
 }

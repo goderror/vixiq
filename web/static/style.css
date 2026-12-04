@@ -1327,6 +1327,10 @@ main.cards-collapsed #tab-wallpapers .wf-card .wf-meta { padding: 8px 10px; }
 #tab-wallpapers .wf-filter-group > .wf-field-work { width: 210px; }
 #tab-wallpapers #wf-extra-tools > .wf-field-group,
 #tab-wallpapers .wf-filter-group > .wf-field-group { width: 174px; }
+#tab-wallpapers #wf-extra-tools > .wf-field-artwork-tag,
+#tab-wallpapers .wf-filter-group > .wf-field-artwork-tag {
+  width: 190px; flex: 0 1 190px; min-width: 90px;
+}
 #tab-wallpapers #wf-extra-tools > .wf-field-source,
 #tab-wallpapers .wf-filter-group > .wf-field-source { width: 170px; }
 #tab-wallpapers .wf-filter-group { display: contents; }

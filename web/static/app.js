@@ -5620,8 +5620,10 @@ const TASK_CLEAR_SCOPE = {
   done: { label: '已完成', warn: false },
   failed: { label: '失败', warn: false },
 };
+let _taskClearBusy = false;
 
 async function clearTasks() {
+  if (_taskClearBusy) { toast('正在清空任务，请稍候', 'info'); return; }
   const f = TASK_CLEAR_SCOPE[taskFilter] ? taskFilter : 'all';
   const cfg = TASK_CLEAR_SCOPE[f];
   const n = cartItems.filter(it => f === 'all' || statusGroup(it.status) === f).length;
@@ -5631,6 +5633,7 @@ async function clearTasks() {
     msg += '\n\n正在下载的任务会被中止（已下好的页保留在图库，以后可以补下）。';
   }
   if (!confirm(msg)) return;
+  _taskClearBusy = true;
   try {
     const r = await api('/api/cart/clear', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5639,6 +5642,7 @@ async function clearTasks() {
     toast(`已清空 ${r.removed ?? 0} 条${cfg.label}任务`, 'ok');
     refreshCart();
   } catch (e) { toast('清空失败: ' + e.message, 'err'); }
+  finally { _taskClearBusy = false; }
 }
 
 function setTaskFilter(f) {
@@ -11653,9 +11657,13 @@ window.saveSplitImages = async function () {
 };
 
 // ✏️ 批量编辑: 弹窗中每个字段带「修改」勾选, 只提交勾选的字段
+let _batchEditOpening = false;
 async function openBatchEdit() {
-  if (!libSelected.size) return;
-  if (!facetData.authors.length) { try { await loadLibFacets(); } catch (e) { /* ignore */ } }
+  if (!libSelected.size || _batchEditOpening) return;
+  _batchEditOpening = true;
+  try {
+    if (!facetData.authors.length) { try { await loadLibFacets(); } catch (e) { /* ignore */ } }
+  } finally { _batchEditOpening = false; }
   // 图片视图选中粒度是「张」, 但作者/类型/R18/来源/标签都是作品级属性 → 归并到所属作品处理
   const isImg = libDataView === 'image';
   const artIds = isImg ? [...new Set([...libSelected].map(k => parsePageKey(k).artwork_id))] : [...libSelected];

@@ -2934,6 +2934,44 @@ def _ls_md5_map() -> "dict[str, str]":
         return {}
 
 
+def _wall_artwork_meta(conn, artwork_ids) -> "dict[str, dict]":
+    """壁纸归属联表: 按去重作品批量取标题、作者与作品标签。
+
+    大 IN 分块 (400) 避免 SQLite 变量上限和 N+1; 只有未进回收站的作品算有效
+    当前归属, 已解除/回收时不回退标签。标签只读关联, 与图库搜索口径一致。
+    """
+    ids = sorted({str(a or "").strip() for a in (artwork_ids or [])
+                  if str(a or "").strip()})
+    out: "dict[str, dict]" = {}
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT a.artwork_id, a.title, a.author_id, "
+                f"       COALESCE(au.name, a.author_id, '') AS author_name, "
+                f"       CASE WHEN a.trashed_at IS NULL THEN 1 ELSE 0 END AS valid "
+                f"  FROM artworks a LEFT JOIN authors au ON au.author_id=a.author_id "
+                f" WHERE a.artwork_id IN ({ph})", chunk):
+            out[str(r["artwork_id"])] = {
+                "title": str(r["title"] or ""),
+                "author_id": str(r["author_id"] or ""),
+                "author_name": str(r["author_name"] or ""),
+                "valid": bool(r["valid"]),
+                "tags": [],
+            }
+        for r in conn.execute(
+                f"SELECT at.artwork_id, t.tag_name "
+                f"  FROM artwork_tags at JOIN tags t ON t.tag_id=at.tag_id "
+                f"  JOIN artworks a ON a.artwork_id=at.artwork_id "
+                f" WHERE a.trashed_at IS NULL AND at.artwork_id IN ({ph}) "
+                f" ORDER BY at.artwork_id, t.tag_name", chunk):
+            m = out.get(str(r["artwork_id"]))
+            name = str(r["tag_name"] or "").strip()
+            if m is not None and name:
+                m["tags"].append(name)
+    return out
+
+
 def _wall_orb_candidates(f: Path, img_root: Path) -> "list[dict]":
     """ORB+颜色融合兜底溯源 (慢路): 用整库检索器找出最像的几页。
     检索器与 /api/library/similar 共用同一个单例 (首次要加载整库特征, 之后秒回)。"""
@@ -12940,14 +12978,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                                for e in entries
                                for k in ("source_artwork_id", "owner_artwork_id")
                                if str(e.get(k) or "")})
-                meta = {}
-                if aids:
-                    ph = ",".join("?" * len(aids))
-                    for r in db.conn.execute(
-                            f"SELECT a.artwork_id, a.title, au.name AS author_name "
-                            f"  FROM artworks a LEFT JOIN authors au ON au.author_id=a.author_id "
-                            f" WHERE a.artwork_id IN ({ph})", aids):
-                        meta[str(r["artwork_id"])] = dict(r)
+                meta = _wall_artwork_meta(db.conn, aids) if aids else {}
                 groups = {int(r["id"]): str(r["name"] or "")
                           for r in db.conn.execute("SELECT id,name FROM wallpaper_groups")}
         except Exception:
@@ -12990,6 +13021,8 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             status = "ok" if (exists and rel) else ("missing" if not exists else "outside")
             m = meta.get(src_aid) or {}
             om = meta.get(owner_aid) or {}
+            # 只有未进回收站的作品才算有效当前归属; 已解除/无效时不回退来源标签
+            owner_ok = bool(owner_aid and om.get("valid"))
             name = str(e.get("wallpaper_name") or "")
             if not name:
                 name = fp.name if fp is not None else (Path(raw).name if raw else eid)
@@ -13019,8 +13052,10 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "format": fp.suffix.lstrip(".").upper() if fp is not None else "",
                 "artwork_id": owner_aid,
                 "page_num": owner_pn,
-                "owner_title": om.get("title") or "",
-                "owner_author_name": om.get("author_name") or "",
+                "owner_title": (om.get("title") or "") if owner_ok else "",
+                "owner_author_id": (om.get("author_id") or "") if owner_ok else "",
+                "owner_author_name": (om.get("author_name") or "") if owner_ok else "",
+                "artwork_tags": list(om.get("tags") or []) if owner_ok else [],
                 "source_artwork_id": src_aid,
                 "source_page_num": src_pn,
                 "source_title": m.get("title") or "",
@@ -13115,6 +13150,16 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 cur_name = cur.name
         except Exception:
             pass
+        # 归属作者与作品标签按去重作品分块查询, 不在每张卡片上逐条 N+1
+        artwork_meta = {}
+        try:
+            aids = sorted({str(r.get("artwork_id") or "") for r in rows
+                           if str(r.get("artwork_id") or "")})
+            if aids:
+                with _db() as db:
+                    artwork_meta = _wall_artwork_meta(db.conn, aids)
+        except Exception:
+            artwork_meta = {}
         items = []
         for r in rows:
             name = str(r.get("file_name") or "")
@@ -13127,6 +13172,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 continue
             kind = str(r.get("match_kind") or "")
             r18 = r.get("is_r18")
+            aid = str(r.get("artwork_id") or "")
+            wm = artwork_meta.get(aid) or {}
+            owner_ok = bool(aid and wm.get("valid"))
             items.append({
                 "name": name,
                 "entry_id": "file:" + name,
@@ -13140,13 +13188,15 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "md5": str(r.get("md5") or ""),
                 "width": int(r.get("width") or 0),
                 "height": int(r.get("height") or 0),
-                "artwork_id": str(r.get("artwork_id") or ""),
+                "artwork_id": aid,
                 "page_num": r.get("page_num"),
                 "match_kind": kind,
                 "match_label": _WALL_MATCH_LABELS.get(kind, "未归属"),
                 "confidence": float(r.get("confidence") or 0),
                 "title": r.get("title") or "",
+                "author_id": (wm.get("author_id") or "") if owner_ok else "",
                 "author_name": r.get("author_name") or "",
+                "artwork_tags": list(wm.get("tags") or []) if owner_ok else [],
                 "favorite": bool(r.get("favorite")),
                 "labels": json.loads(r.get("labels_json") or "[]"),
                 "group_id": r.get("group_id"),
