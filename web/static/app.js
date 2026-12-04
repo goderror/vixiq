@@ -10121,7 +10121,15 @@ function syncLibSelUI() {
   if (clearBtn) clearBtn.disabled = n === 0;
   const all = $$('#lib-result input[data-key]');
   const selAllBtn = $('#lib-sel-all');
-  if (selAllBtn) selAllBtn.classList.toggle('active', all.length > 0 && all.every(cb => cb.checked));
+  if (selAllBtn) {
+    const checkedN = all.filter(cb => cb.checked).length;
+    const fully = all.length > 0 && checkedN === all.length;
+    const partly = checkedN > 0 && !fully;
+    selAllBtn.classList.toggle('active', fully);
+    const icon = $('#lib-sel-all-icon');
+    if (icon) icon.textContent = fully ? '☑' : partly ? '⊟' : '☐';
+    selAllBtn.setAttribute('aria-pressed', fully ? 'true' : partly ? 'mixed' : 'false');
+  }
   // 未选中时整行操作栏收起, 顶部只留搜索/视图/展开 (2026-11-17)
   const selBox = document.querySelector('#tab-library .management-selection');
   if (selBox) selBox.hidden = n === 0;
