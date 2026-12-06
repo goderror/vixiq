@@ -1,6 +1,6 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204y`（built_at 2026-12-07 00:48:54，7810 健康）。GitHub 未推送，v1.1.0 仍为草稿。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204y`（built_at 2026-12-07 00:48:54，7810 健康）。GitHub 已推送 `680d2a1`，v1.1.0 仍为草稿。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
@@ -13,6 +13,7 @@
 - 图库切页恢复 `libSync()` 全盘重扫（用户明确要求保留）；正常态轻提示仍为一次悬浮 toast，仅存在实际 `issue` 时保留常驻健康条。
 - 验证：Node 单元 13/13；Edge 跟手专项按 200 阈值（7 格/7 次移动）复验 ALL PASS（`_mgmt_pull_200.log`）。全量冒烟 204/205，失败项为 T141 `test_scanning_rejects_mutation_without_touching_file`（扫描状态竞态，与本前端改动无关）；单独复跑 `autotest.test_wallpaper_admin` 18/18 通过。此前 T142/T171 的偶发失败同样单独复跑通过。
 - 部署：`20261204y` 在 7813 合成数据验收（frontend y、健康、`PULL_THRESHOLD = 200`、`libSync()` 全盘重扫接线）后同步 `dist/vixiq` 与 `D:\Program Files\Vixiq`（10 项替换、1614 项相同跳过，config 哈希未变），安装版 7810 已重启，`built_at 2026-12-07 00:48:54`、frontend `20261204y`、健康。回滚清单 `_dev_runtime/backups/publish-20261204y-20261207-004947.json`，新增备份 15,630,000 字节。
+- GitHub：已提交并推送 `680d2a1`（25 个文件，+5094/−499），包含 20261204a→y 的壁纸索引提速、作者 Shift 范围多选、三管理页菜单手势、图库轻提示与 036–038 迁移。
 
 ## 20261204x 顶部手势阈值调整为 300（源码 `20261204x`）
 
