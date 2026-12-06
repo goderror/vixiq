@@ -37,6 +37,7 @@ CROPPED_NORMAL = _png_bytes((9, 9, 9))      # 真实可解码, 正对照缩略�
 AUTO_SCAN = b"AUTO-SCAN-NORMAL-BYTES"
 STALE_NORMAL = _png_bytes((11, 22, 33))     # 旧地址正对照: 真实 PNG
 R18_SWAP = b"R18-BYTES"                     # 与 990002 页同字节 (已登记受限)
+REVEAL_R18 = _png_bytes((180, 10, 10))      # 可解码的 R18 壁纸: 验证大图「显示」放行
 RAPID_BEFORE = b"RAPID-BEFORE-BYTES"   # 18 字节
 RAPID_AFTER = b"RAPID-AFTERX-BYTES"    # 18 字节 (等长不同内容)
 OPEN_WRITER_BEFORE = b"OPEN-WRITER-BEFORE"   # 18 字节, 写入句柄保持打开
@@ -87,6 +88,7 @@ def build(demo: Path):
     _write(wall / "open_writer_wall.png", OPEN_WRITER_BEFORE)
     # 旧地址场景: 先普通, 随后同路径换成 R18 已登记内容
     _write(wall / "stale_url_wall.png", STALE_NORMAL)
+    _write(wall / "reveal_r18_wall.png", REVEAL_R18)
     _write(trash / "wall_r18_in_normal_trash.png", r18)
     _write(trash / "990005_p0.png", r18)
     _write(trash / "manual_only_trash.png", MANUAL_ONLY)
@@ -143,6 +145,8 @@ def build(demo: Path):
             ("open_writer_wall.png", "990001", "990001", "manual"),
             # 旧地址: 字节与普通页一致 (独立内容身份)
             ("stale_url_wall.png", "990010", "990010", "manual"),
+            # 大图「显示」: 显式 _reveal=1 时放行这一张真实字节
+            ("reveal_r18_wall.png", "990002", "990002", "md5"),
         ]
         for name, aid, src_aid, kind in rows:
             db.conn.execute(
@@ -394,6 +398,28 @@ def run() -> None:
                         (u, rr.status_code)
                     assert rr.status_code != 200 or rr.mimetype == "image/svg+xml", \
                         (u, rr.mimetype)
+
+                # 大图「🔒 显示」: 显式 _reveal=1 时放行这一张真实字节;
+                # 不带标记的列表/常规地址仍必须占位, 安全模式不能整体失效。
+                j_rev = client.get("/api/wallpaper/files").get_json()
+                rev = next(x for x in j_rev["items"]
+                           if x["name"] == "reveal_r18_wall.png")
+                assert rev["is_r18"] == 1, rev
+                for u in (rev["url"], rev["thumb"]):
+                    rr = client.get(u)
+                    assert rr.status_code != 200 or rr.get_data() != REVEAL_R18, \
+                        (u, rr.status_code)
+                    assert rr.status_code != 200 or rr.mimetype == "image/svg+xml", \
+                        (u, rr.mimetype)
+                rr_rev = client.get(rev["url"] + "&_reveal=1")
+                assert (rr_rev.status_code == 200
+                        and rr_rev.get_data() == REVEAL_R18), \
+                    (rr_rev.status_code, rr_rev.mimetype)
+                rr_rev_thumb = client.get(rev["thumb"] + "&_reveal=1")
+                assert (rr_rev_thumb.status_code == 200
+                        and rr_rev_thumb.mimetype == "image/jpeg"), \
+                    (rr_rev_thumb.status_code, rr_rev_thumb.mimetype)
+                assert rr_rev_thumb.get_data().startswith(b"\xff\xd8")
 
                 # 壁纸库「图库原图」: url/thumb 必须带 wp=1 并走同一安全门禁
                 j_lib = client.get("/api/wallpaper/files").get_json()

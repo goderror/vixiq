@@ -1,11 +1,18 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204y`（built_at 2026-12-07 00:48:54，7810 健康）。GitHub 已推送 `680d2a1`，v1.1.0 仍为草稿。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204z`（built_at 2026-12-07 01:30:29，7810 健康）。GitHub 已推送 `13d6de7`，本轮修复待推送。v1.1.0 仍为草稿。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
+
+## 20261204z 壁纸管理大图「显示」解锁真实像素（源码 `20261204z`）
+
+- 问题：安全模式开启时，壁纸夹/回收站图片由 `/api/local-img` 服务端统一拦截；大图里点「🔒 显示」只改了前端 `_reveal` 状态，真实像素请求仍被后端换回打码图，所以看起来「显示」无效（此前在关闭安全模式时打开过该图、浏览器已有缓存才会正常显示）。
+- 修复：`urlsOf` 在 `pg._reveal` 为真且是本地 `/api/` 地址时追加 `_reveal=1`；`/api/local-img` 仅在安全模式受保护入口（wall/trash/wp=1）收到该标记时，用 `_safe_media_response(reveal=True)` 放行这一张的实际字节，仍要求文件可完整读取。列表/普通缩略图 URL 不带标记，安全模式照旧遮挡；关闭大图后不会留下已解锁入口。
+- 验证：壁纸安全模式专项新增「不带标记必须占位、带 `_reveal=1` 返回真实字节与可解码缩略图」断言，ALL PASS；T99 页序与安全模式通过；Edge 安全模式壁纸 UI 新增「预览占位 → 点显示 → `_reveal=1` 真实图加载成功」流程，ALL PASS（`_safemode_reveal.log`）；全量冒烟 **205/205**（`_smoke_z.log`）。
+- 部署：`20261204z` 在 7813 合成数据验收（frontend z、健康、`PULL_THRESHOLD = 200`、`_reveal=1` 接线）后同步 `dist/vixiq` 与 `D:\Program Files\Vixiq`（8 项替换、1616 项相同跳过，config 哈希未变），安装版 7810 已重启，`built_at 2026-12-07 01:30:29`、frontend `20261204z`、健康。回滚清单 `_dev_runtime/backups/publish-20261204z-20261207-013125.json`，新增备份 15,605,607 字节。
 
 ## 20261204y 顶部阈值 200 + 图库切页全盘重扫（源码 `20261204y`）
 

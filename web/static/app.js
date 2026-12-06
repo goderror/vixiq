@@ -17761,8 +17761,15 @@ function bind() {
       if (safemode && (sfForcedMask || pg.is_r18
           || (pages[0] && pages[0].is_r18 || cur.is_r18)) && !pg._reveal)
         return { t: R18_MASK_SVG, f: R18_MASK_SVG };
-      const raw = (pg.url || (pg.image_urls || [])[0] || '').trim();
-      if (!raw) return { t: '', f: '' };
+      const raw0 = (pg.url || (pg.image_urls || [])[0] || '').trim();
+      if (!raw0) return { t: '', f: '' };
+      // 用户在大图里点过「🔒 显示」: 显式解锁这一张。壁纸/回收站等入口
+      // 后端默认仍按安全模式拦截, 这里带标记只让本次大图请求读真实字节;
+      // 卡片与列表 URL 不带该标记, 安全模式照旧遮挡。
+      let raw = raw0;
+      if (pg._reveal && raw.startsWith('/api/')) {
+        raw += (raw.indexOf('?') >= 0 ? '&' : '?') + '_reveal=1';
+      }
       if (raw.startsWith('/api/')) {
         const f = raw.replace(/[?&]thumb=1/g, '');
         const t = (f.indexOf('?') >= 0 ? f + '&' : f + '?') + 'thumb=1';

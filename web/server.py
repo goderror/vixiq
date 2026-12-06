@@ -12316,8 +12316,23 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                     suffix, "application/octet-stream")
         return Response(data, mimetype=mime)
 
-    def _safe_media_response(f: Path, root_key: str, p: str, thumb_req: bool):
-        """安全模式发图: 判级与发出的字节绑定同一文件版本。"""
+    def _safe_media_response(f: Path, root_key: str, p: str, thumb_req: bool,
+                             reveal: bool = False):
+        """安全模式发图: 判级与发出的字节绑定同一文件版本。
+
+        reveal=True: 用户在大图里显式点「🔒 显示」后只放行这一张的实际字节,
+        仍要求文件可完整读取; 列表/缩略图等其它入口继续占位。"""
+        if reveal:
+            snap = _content_check(f, need_data=True)
+            if snap.get("status") != "ok" or not snap.get("md5"):
+                return _media_mask_response()
+            data = snap.get("data") or b""
+            if thumb_req:
+                out = _render_thumb_bytes(data)
+                if out is None:
+                    return _media_mask_response()
+                return Response(out, mimetype="image/jpeg")
+            return _media_bytes_response(f, data)
         if root_key == "img":
             try:
                 img_root = Path(paths.user_data(
@@ -12424,7 +12439,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         # 安全模式: 壁纸相关图片必须按「本次实际读到的字节」判级再发, 旧地址、
         # 已换内容或正在写入时只回占位, 不能把新像素借旧普通分级放出去。
         if guarded:
-            return _safe_media_response(f, root_key, p, thumb_req)
+            return _safe_media_response(
+                f, root_key, p, thumb_req,
+                reveal=request.args.get("_reveal") == "1")
         if thumb_req:
             tc = _get_thumb(f, root_key, p)
             if tc is not None:
