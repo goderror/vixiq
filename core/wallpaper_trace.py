@@ -983,6 +983,20 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
             # 补上命中的图片页号: 「当前壁纸 ↔ 原图」对比需要它 (library 路径原本只给了 rel)
             if row is not None and info["match"].get("page_num") is None:
                 info["match"]["page_num"] = row["page_num"]
+        # 壁纸管理「扫描归属」已经算过的视觉匹配: 直接复用，别为了已索引的
+        # 裁剪/缩放壁纸再跑一次整库 ORB (首次可能要几分钟，界面只能干等)。
+        if not aid and not rel and info["match"].get("kind") == "none" and change_token:
+            hint = db.conn.execute(
+                "SELECT artwork_id, page_num, confidence FROM wallpaper_files "
+                "WHERE file_name=? AND change_token=? AND match_kind='visual' "
+                "AND artwork_id IS NOT NULL AND artwork_id != '' "
+                "ORDER BY confidence DESC LIMIT 1",
+                (f.name, change_token)).fetchone()
+            if hint and float(hint["confidence"] or 0) >= WALL_ORB_MIN:
+                aid = str(hint["artwork_id"])
+                info["match"].update(kind="orb",
+                                     confidence=float(hint["confidence"] or 0),
+                                     page_num=hint["page_num"])
 
     # ── 第二段 (不占 DB 连接): ORB 兜底慢路 —— 首次要加载整库特征, 可能几秒~几十秒 ──
     if not aid and deep:
@@ -1023,6 +1037,12 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
                     info["match"]["page_num"] = row["page_num"]
             if aid:
                 info["artwork"] = _wall_artwork(db, aid, img_root, img_url_fn)
+                pn = info["match"].get("page_num")
+                if pn is not None and not info["match"].get("rel") and info["artwork"]:
+                    for p in info["artwork"].get("pages") or []:
+                        if p.get("page_num") == pn:
+                            info["match"]["rel"] = p.get("rel") or ""
+                            break
                 # 只有可核实的匹配 (库内路径/字节一致) 才把作品分级纳入判定;
                 # 文件名作品 ID、ORB 相似图只是线索, 不能单独放行普通分级。
                 if str(info["match"].get("kind") or "") in ("library", "md5"):

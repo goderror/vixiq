@@ -394,6 +394,21 @@ def fetch_info(port: int) -> "dict | None":
         return None
 
 
+def thumb_url(port: int, info: "dict | None") -> str:
+    """当前壁纸缩略图地址: 直接用服务端给的 ``file.thumb``。
+
+    图库文件在作者子目录里时只有 ``file.name`` 是拿不到图的 (必须用相对 img 根的
+    ``file.rel``)；服务端返回的 ``thumb`` 已按 in_library 选好路径并带 wp=1/版本令牌。
+    """
+    if not info or not info.get("active"):
+        return ""
+    f = info.get("file") or {}
+    thumb = str(f.get("thumb") or "").strip()
+    if not thumb:
+        return ""
+    return f"http://127.0.0.1:{int(port)}{thumb}"
+
+
 def fetch_thumb(port: int, info: "dict | None") -> "Image.Image | None":
     """当前壁纸缩略图 (服务端按原图裁好返回, 省得小控件拉 7MB 大图)。"""
     if not info or not info.get("active"):
@@ -406,12 +421,9 @@ def fetch_thumb(port: int, info: "dict | None") -> "Image.Image | None":
         _sm = True
     if _sm and info.get("is_r18") != 0:
         return None
-    f = info.get("file") or {}
-    if not f.get("name"):
+    url = thumb_url(port, info)
+    if not url:
         return None
-    root = "img" if f.get("in_library") else "wall"
-    url = (f"http://127.0.0.1:{int(port)}/api/local-img?p="
-           + urllib.parse.quote(f["name"]) + f"&root={root}&thumb=1")
     try:
         with urllib.request.urlopen(url, timeout=3) as r:
             return Image.open(io.BytesIO(r.read())).convert("RGBA")

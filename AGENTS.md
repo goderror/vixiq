@@ -1,11 +1,18 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**v1.1.0 已发布（GitHub Release 附 Windows 包）；源码 / `dist/vixiq` / 安装版为 `20261204ad`（built_at 2026-12-07 02:36:46，7810 健康）。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版为 `20261204ae`（built_at 2026-12-07 03:36:23，7810 健康）；GitHub v1.1.0 Release 附件仍为 `20261204ad`。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
+
+## 20261204ae 小控件缩略图与壁纸索引快速溯源（源码 `20261204ae`）
+
+- 小控件缩略图：`fetch_thumb` 原先把 `file.name` 拼成 `root=img` 地址；图库文件在作者子目录（如 `みふる_488766/70336750_p0.png`）时只传文件名会 404，桌面小控件就没有缩略图。改为统一使用服务端返回的 `file.thumb`（已含相对路径、`wp=1` 与版本令牌），并新增 `thumb_url` 纯函数与 T129 回归。
+- 当前壁纸溯源：裁剪/缩放壁纸没有作品 ID、MD5 也不同，快速档只能显示未溯源；壁纸管理「扫描归属」其实已把视觉匹配写进 `wallpaper_files(match_kind='visual')`。`trace_current_wallpaper` 现在优先复用这条匹配（要求 `change_token` 与当前文件一致、`confidence >= WALL_ORB_MIN`），命中后不再跑整库 ORB。实例 `1.png` 是 `rsk_tbhono_01` 的裁剪版：原来首次深溯源约 213 秒，现约 71–93ms 显示 `rsk / rsk_tbhono_01 / crop`。
+- 验证：T127/T129/T130 通过；全量冒烟 **205/205**（`_smoke_ae2.log`）。
+- 部署：`20261204ae` 在 7813 合成数据验收后同步 `dist/vixiq` 与 `D:\Program Files\Vixiq`（6 项替换、1618 项相同跳过，config 哈希未变），7810 已重启，`built_at 2026-12-07 03:36:23`、frontend `20261204ae`、健康。回滚清单 `_dev_runtime/backups/publish-20261204ae-20261207-033726.json`，新增备份 14,686,701 字节。
 
 ## 20261207 v1.1.0 发布收尾
 
