@@ -94,6 +94,9 @@ def build(demo: Path):
     _write(trash / "manual_only_trash.png", MANUAL_ONLY)
     _write(trash / "cropped_r18_trash.png", CROPPED_R18)
     _write(trash / "cropped_normal_trash.png", CROPPED_NORMAL)
+    # Pixiv 侧已失效 (deleted_at) 的作品: 本地分级仍明确, 不能当作未知
+    _write(img / "deleted_normal_p0.png", _png_bytes((21, 22, 23)))
+    _write(img / "deleted_r18_p0.png", _png_bytes((24, 25, 26)))
 
     db = PixivDatabase(str(demo / "pixiv.db"))
     try:
@@ -106,7 +109,9 @@ def build(demo: Path):
                 ("990006", "替换前普通", 0, "replaced_p0.png"),
                 ("990008", "独立普通", 0, "independent_p0.png"),
                 ("990009", "扫描普通", 0, "auto_scan_p0.png"),
-                ("990010", "旧地址普通", 0, "stale_src_p0.png")):
+                ("990010", "旧地址普通", 0, "stale_src_p0.png"),
+                ("990011", "已失效普通", 0, "deleted_normal_p0.png"),
+                ("990012", "已失效受限", 1, "deleted_r18_p0.png")):
             db.change_work_status(aid, WSt.DONE, title=title, total_pages=1,
                                   author_id="1", is_r18=rating)
             db.mark_page_status(aid, 0, PSt.DONE, local_path=rel,
@@ -169,9 +174,15 @@ def build(demo: Path):
                          ("990006", "replaced_p0.png"),
                          ("990007", "legacy_p0.png"),
                          ("990008", "independent_p0.png"),
-                         ("990010", "stale_src_p0.png")):
+                         ("990010", "stale_src_p0.png"),
+                         ("990011", "deleted_normal_p0.png"),
+                         ("990012", "deleted_r18_p0.png")):
             db.record_wallpaper_usage(aid, 0, str(img / rel), "library")
         db.backfill_library_wallpaper_entries(img_root=img, wall_dir=wall)
+        # Pixiv 侧已失效: deleted_at 只表示作品页不在了, 不改变本地已记录的分级
+        db.conn.execute(
+            "UPDATE artworks SET deleted_at='2026-09-13 20:24:11' "
+            "WHERE artwork_id IN ('990011','990012')")
         # 人工重归属到普通 (来源仍是 R18)
         db.conn.execute(
             "UPDATE wallpaper_library_entries SET owner_mode='manual', "
@@ -259,10 +270,21 @@ def run() -> None:
                 "replaced_p0.png": None,     # 有效 MD5 同路径替换
                 "legacy_p0.png": None,       # 空 MD5 旧登记只能当线索
                 "independent_p0.png": 0,     # 独立可信内容身份
+                "deleted_normal_p0.png": 0, # Pixiv 页已失效, 本地分级明确普通
+                "deleted_r18_p0.png": 1,    # 页失效不改变受限分级
             }
             for name, want in lib_checks.items():
                 assert lib[name]["is_r18"] == want, (
                     name, lib[name]["is_r18"], want)
+
+            # 已失效作品的实际发图: 普通放行真实字节, 受限仍占位
+            r_dn = client.get(lib["deleted_normal_p0.png"]["url"])
+            assert (r_dn.status_code == 200
+                    and r_dn.mimetype == "image/png"), \
+                (r_dn.status_code, r_dn.mimetype)
+            r_dr = client.get(lib["deleted_r18_p0.png"]["url"])
+            assert (r_dr.status_code != 200
+                    or r_dr.mimetype == "image/svg+xml"), r_dr.mimetype
 
             # 当前桌面: 未知保持未知, 冲突与 R18 不放行
             for name, want in (("normal_wall.png", 0),

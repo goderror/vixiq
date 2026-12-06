@@ -71,6 +71,7 @@ from core.wallpaper_trace import (
     md5_cached,
     md5_rating_map,
     page_rows_by_rel,
+    flush_md5_cache,
 )
 # 壁纸夹归属索引: 壁纸管理页的扫描 / 列表 / 查重都走这张表 (core/wallpaper_index.py)
 from core.wallpaper_index import (
@@ -13887,6 +13888,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 if om2.get("r18") is not None:
                     ratings.append(int(om2["r18"]))
                 e["is_r18"] = combine_ratings(ratings) if ratings else None
+        if safe_on and browsable:
+            # 本批 MD5 已算完: 同步落盘一次, 不另起后台定时器 (避免测试临时目录清理竞争)
+            try:
+                flush_md5_cache()
+            except Exception:
+                pass
         if timing is not None:
             timing["safe_on"] = bool(safe_on)
             timing["md5_ms"] = round((time.perf_counter() - _t_md5) * 1000, 1)

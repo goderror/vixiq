@@ -263,7 +263,6 @@ WALL_MD5_LOCK = threading.Lock()
 # 所以重启后仍可安全复用上进程算好的 MD5 (安全模式下首屏不再重读整库几 GB)。
 _MD5_CACHE_MAX = 20000
 _MD5_LOADED_FILES: "set[str]" = set()
-_MD5_SAVE_TIMER = None
 
 
 def _md5_cache_file() -> "Path | None":
@@ -297,9 +296,6 @@ def _load_disk_md5_cache() -> None:
 
 
 def _flush_md5_cache() -> None:
-    global _MD5_SAVE_TIMER
-    with WALL_MD5_LOCK:
-        _MD5_SAVE_TIMER = None
     p = _md5_cache_file()
     if p is None or not p.parent.is_dir():
         return
@@ -320,15 +316,9 @@ def _flush_md5_cache() -> None:
             pass
 
 
-def _schedule_md5_save() -> None:
-    global _MD5_SAVE_TIMER
-    with WALL_MD5_LOCK:
-        if _MD5_SAVE_TIMER is not None:
-            return
-        t = threading.Timer(2.0, _flush_md5_cache)
-        t.daemon = True
-        _MD5_SAVE_TIMER = t
-    t.start()
+def flush_md5_cache() -> None:
+    """把指纹缓存同步落盘 (列表批量算完后调用; 不另起后台定时器, 避免测试临时目录清理竞争)。"""
+    _flush_md5_cache()
 
 
 atexit.register(_flush_md5_cache)
@@ -440,7 +430,6 @@ def md5_cached(p: Path, token: "str | None" = None,
                 for k in list(WALL_MD5_CACHE)[:len(WALL_MD5_CACHE) - _MD5_CACHE_MAX]:
                     WALL_MD5_CACHE.pop(k, None)
             WALL_MD5_CACHE[key] = h
-        _schedule_md5_save()
     return h
 
 
@@ -493,6 +482,8 @@ def md5_rating_map(db, md5s) -> "dict[str, list]":
 
     不能只取第一条命中: 同一字节可能在 R18 与普通作品里各有一份,
     任一条受限命中都必须让安全模式继续遮挡。
+    作品页在 Pixiv 侧已失效 (deleted_at) 不等于本地分级未知: 只要页没进回收站、
+    作品行还在且 is_r18 明确, 仍按 0/1 计; 仅作品行缺失或分级 NULL 记 None。
     """
     vals = sorted({str(m or "").strip().lower() for m in (md5s or [])
                    if str(m or "").strip()})
@@ -505,7 +496,6 @@ def md5_rating_map(db, md5s) -> "dict[str, list]":
             rows = conn.execute(
                 f"SELECT LOWER(p.md5) AS md5, a.is_r18 AS is_r18, "
                 f"       CASE WHEN p.trashed_at IS NULL "
-                f"                  AND a.deleted_at IS NULL "
                 f"                  AND a.artwork_id IS NOT NULL "
                 f"            THEN 1 ELSE 0 END AS reliable "
                 f"  FROM pages p LEFT JOIN artworks a "
