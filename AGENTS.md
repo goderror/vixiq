@@ -1,6 +1,6 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204ad`（built_at 2026-12-07 02:36:46，7810 健康）。GitHub 已推送 `6ba0185`。v1.1.0 仍为草稿。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204ad`（built_at 2026-12-07 02:36:46，7810 健康）。v1.1.0 正在收尾发布（GitHub 标签将移动到当前提交并附 Windows 发布包）。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
@@ -397,7 +397,7 @@
 ### 3.1 版本串
 
 `index.html` 里 `style.css?v=` 与 `app.js?v=` 必须同值，`autotest/smoke_all.py` 的前端版本断言也须同步。
-改前端后一起升（当前源码 `20261204d`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
+改前端后一起升（当前源码 `20261204ad`，格式 `yyyyMMdd+字母`）。漏一处冒烟必失败。
 2026-11-16 新增的三个共享菜单资源同样带版本串（`management-drawer-state.js` / `management-toolbar.js` / `management-toolbar.css`）。
 
 ### 3.2 文案与风格
