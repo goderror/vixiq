@@ -13650,6 +13650,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         def _path_key(p: Path) -> str:
             return os.path.normcase(os.path.abspath(str(p)))
 
+        def _norm_rel(s) -> str:
+            return str(s or "").replace("\\", "/").strip("/").lower()
+
+        # 安全模式开启时逐条需要内容 MD5 复核。算 URL 版本令牌时已经拿过
+        # stat/变更令牌, 这里顺带复用给 md5_cached, 避免同一文件重复打开句柄。
+        md5_by_rel: "dict[str, str]" = {}
         _t_path = time.perf_counter()
         for e in entries:
             eid = f"lib:{int(e['id'])}"
@@ -13725,9 +13731,11 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                     outside = True
             exists = fp is not None
             # 同一路径只取一次版本令牌: 原图与缩略图 URL 共用, 不再各自 stat + 读变更令牌
+            tok = ""
             ver = ""
             if st is not None and fp is not None:
-                ver = f"{st.st_mtime_ns}-{st.st_size}-{file_change_token(fp)}"
+                tok = file_change_token(fp)
+                ver = f"{st.st_mtime_ns}-{st.st_size}-{tok}"
             status = "ok" if rel else ("outside" if outside else "missing")
             m = meta.get(src_aid) or {}
             om = meta.get(owner_aid) or {}
@@ -13804,21 +13812,18 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 item["thumb"] = ("/api/local-img?p=" + q + "&thumb=1&_img_v="
                                  + ver + "&wp=1")
                 browsable.append(item)
+                if safe_on:
+                    try:
+                        md5_by_rel[_norm_rel(rel)] = md5_cached(fp, token=tok, st=st)
+                    except Exception:
+                        md5_by_rel[_norm_rel(rel)] = ""
         if timing is not None:
             timing["path_ms"] = round((time.perf_counter() - _t_path) * 1000, 1)
             timing["browsable"] = len(browsable)
         # 安全分级: 文件字节命中的所有图库页 + 本路径登记 + 来源作品 + 当前归属。
         # 任一 R18 → 遮挡; 任一条未知/冲突 → 保持未知; 只有全部可靠普通才放行。
-        def _norm_rel(s) -> str:
-            return str(s or "").replace("\\", "/").strip("/").lower()
         _t_md5 = time.perf_counter()
         if browsable and safe_on:
-            md5_by_rel = {}
-            for e in browsable:
-                try:
-                    md5_by_rel[_norm_rel(e["rel"])] = md5_cached(Path(e["path"]))
-                except Exception:
-                    md5_by_rel[_norm_rel(e["rel"])] = ""
             try:
                 with _db() as db:
                     md5_map = md5_rating_map(db.conn, md5_by_rel.values())

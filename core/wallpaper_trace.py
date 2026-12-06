@@ -22,8 +22,10 @@
 """
 from __future__ import annotations
 
+import atexit
 import ctypes
 import hashlib
+import json
 import os
 import random
 import re
@@ -257,6 +259,79 @@ def apply_wallpaper(p: Path) -> bool:
 # 之后每次扫副本都是秒回 (新增/改动的文件才重算)。
 WALL_MD5_CACHE: "dict[str, str]" = {}
 WALL_MD5_LOCK = threading.Lock()
+# 指纹磁盘缓存: 键已含「路径+mtime+字节数+ChangeTime:USN」, 内容一变键必变,
+# 所以重启后仍可安全复用上进程算好的 MD5 (安全模式下首屏不再重读整库几 GB)。
+_MD5_CACHE_MAX = 20000
+_MD5_LOADED_FILES: "set[str]" = set()
+_MD5_SAVE_TIMER = None
+
+
+def _md5_cache_file() -> "Path | None":
+    try:
+        return Path(paths.user_data("wall_md5_cache.json"))
+    except Exception:
+        return None
+
+
+def _load_disk_md5_cache() -> None:
+    p = _md5_cache_file()
+    if p is None:
+        return
+    key = str(p)
+    with WALL_MD5_LOCK:
+        if key in _MD5_LOADED_FILES:
+            return
+        _MD5_LOADED_FILES.add(key)
+    try:
+        if not p.is_file():
+            return
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        with WALL_MD5_LOCK:
+            for k, v in data.items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    WALL_MD5_CACHE.setdefault(k, v)
+    except Exception:
+        pass
+
+
+def _flush_md5_cache() -> None:
+    global _MD5_SAVE_TIMER
+    with WALL_MD5_LOCK:
+        _MD5_SAVE_TIMER = None
+    p = _md5_cache_file()
+    if p is None or not p.parent.is_dir():
+        return
+    with WALL_MD5_LOCK:
+        if len(WALL_MD5_CACHE) > _MD5_CACHE_MAX:
+            for k in list(WALL_MD5_CACHE)[:len(WALL_MD5_CACHE) - _MD5_CACHE_MAX]:
+                WALL_MD5_CACHE.pop(k, None)
+        items = list(WALL_MD5_CACHE.items())
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(dict(items), ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _schedule_md5_save() -> None:
+    global _MD5_SAVE_TIMER
+    with WALL_MD5_LOCK:
+        if _MD5_SAVE_TIMER is not None:
+            return
+        t = threading.Timer(2.0, _flush_md5_cache)
+        t.daemon = True
+        _MD5_SAVE_TIMER = t
+    t.start()
+
+
+atexit.register(_flush_md5_cache)
 # 副本扫描的失败明细上限; 总数另记 failed, 不能让界面把 20 当成失败总数
 WALL_DUPES_MAX_ERRORS = 20
 _FILE_CHANGE_STATE = {"k32": None, "struct": None}
@@ -310,8 +385,10 @@ def file_change_token(p: Path) -> str:
             state["k32"] = k32
             state["struct"] = _FILE_BASIC_INFO
         k32 = state["k32"]
+        # 只要文件属性与 USN, 不需要读文件内容: 用 FILE_READ_ATTRIBUTES 打开,
+        # 避免 GENERIC_READ 触发杀毒/索引器的按访问扫描 (外接盘上逐文件打开会慢到秒级)。
         h = k32.CreateFileW(
-            str(p), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x02000000, None)
+            str(p), 0x80, 0x1 | 0x2 | 0x4, None, 3, 0x02000000, None)
         if not h or h == ctypes.c_void_p(-1).value:
             return ""
         try:
@@ -335,20 +412,23 @@ def file_change_token(p: Path) -> str:
         return ""
 
 
-def md5_cached(p: Path) -> str:
+def md5_cached(p: Path, token: "str | None" = None,
+               st: "os.stat_result | None" = None) -> str:
     """带缓存的:func:`file_md5`。
 
     键 = 路径 + mtime + 字节数 + ``ChangeTime:USN``。前三项可被等长改写还原,
     后两项任一变化都必然重算; 令牌不可得时完全不走缓存 (宁可多算一次 MD5)。
+    调用方在同一次请求里已取过 stat/变更令牌时可传入复用, 避免重复打开文件句柄。
     """
     try:
-        st = p.stat()
+        st = st if st is not None else p.stat()
     except OSError:
         return ""
-    token = file_change_token(p)
+    token = file_change_token(p) if token is None else token
     if not token:
         return file_md5(p)     # 无可靠变更凭据: 不读缓存, 直接核验当前内容
     key = f"{p}|{st.st_mtime_ns}|{st.st_size}|{token}"
+    _load_disk_md5_cache()
     with WALL_MD5_LOCK:
         hit = WALL_MD5_CACHE.get(key)
     if hit is not None:
@@ -356,9 +436,11 @@ def md5_cached(p: Path) -> str:
     h = file_md5(p)
     if h:
         with WALL_MD5_LOCK:
-            if len(WALL_MD5_CACHE) > 4096:
-                WALL_MD5_CACHE.clear()
+            if len(WALL_MD5_CACHE) > _MD5_CACHE_MAX:
+                for k in list(WALL_MD5_CACHE)[:len(WALL_MD5_CACHE) - _MD5_CACHE_MAX]:
+                    WALL_MD5_CACHE.pop(k, None)
             WALL_MD5_CACHE[key] = h
+        _schedule_md5_save()
     return h
 
 
