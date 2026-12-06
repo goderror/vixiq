@@ -1,6 +1,6 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版为 `20261204af`（前端热同步，exe built_at 仍为 2026-12-07 03:36:23，7810 健康）；GitHub v1.1.0 Release 附件仍为 `20261204ad`。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版为 `20261204af`（前端热同步，exe built_at 仍为 2026-12-07 03:36:23，7810 健康）；GitHub v1.1.0 Release 附件已于 2026-12-07 04:05 更新为 `20261204af`（130,096,563 字节，SHA-256 `e5fc9ab5…`）。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
@@ -13,6 +13,7 @@
 - 修复：详情新增「设置 → 设为桌面壁纸」，只对来源可用且存在来源作品页/归属作品的原图显示；点击后关闭详情，调用 `openWallCrop(source_artwork_id, source_page_num, wallFullUrl(thumb))` 进入现有裁剪流程（`/api/wallpaper/apply` 只认库内已下载页，不接受任意路径）。批量菜单单选一张可用原图时同样显示；混选或多选仍只对壁纸夹文件开放。
 - 验证：`node --check` 两个前端文件通过；全量冒烟 **205/205**（`_smoke_af.log`，318.40s）；T181/T184 单独复跑通过（新增详情与批量入口接线断言）；源码 + 候选配置在 7813 合成数据实测：详情出现「设为桌面壁纸」→ 点击打开裁剪预览 → 取消后桌面壁纸未变，PASS。
 - 部署：仅前端 `wallpaper-admin.js` / `index.html` 热同步到候选包、`dist/vixiq` 与 `D:\Program Files\Vixiq`（各 2 项替换、810 项相同跳过，config 哈希未变；安装版未重启）；7810 `/api/version` frontend `20261204af-...`、健康。回滚清单 `_dev_runtime/backups/publish-20261204af-20261207-035910.json`，备份新增 212,591 字节。
+- GitHub：`v1.1.0` Release 附件已替换为本次 af 发布包（release 471452975，asset 842369593，API `digest` 与本地 SHA-256 一致）；标签与版本号不变。
 
 ## 20261204ae 小控件缩略图与壁纸索引快速溯源（源码 `20261204ae`）
 
@@ -24,7 +25,7 @@
 ## 20261207 v1.1.0 发布收尾
 
 - 版本：`v1.1.0` annotated 标签已从旧的「准备 v1.1.0」提交移动到 `c5fd322`；CHANGELOG 1.1.0 更新为 2026-12-07，补入壁纸首屏提速、安全模式单张显示/已失效作品、作者 Shift 多选、三管理页手势与图库轻提示。
-- Release：<https://github.com/goderror/vixiq/releases/tag/v1.1.0>，附件 `vixiq-v1.1.0-win64.zip`（126,814,081 字节，state=uploaded）。发布包用 `VIXIQ_RELEASE=1` 单独构建，已核对无 `to-top*` 版权立绘、无 `config/`；7814 隔离验收 frontend `20261204ad` 与健康通过，验收后已恢复安装版 7810。
+- Release：<https://github.com/goderror/vixiq/releases/tag/v1.1.0>，标签不变；附件 `vixiq-v1.1.0-win64.zip` 已于 2026-12-07 04:05 替换为 `20261204af` 发布包（130,096,563 字节，SHA-256 `e5fc9ab5…`，asset id 842369593，state=uploaded；旧 ad 包 126,814,081 字节已删除）。发布包用 `VIXIQ_RELEASE=1` 单独构建，已核对无 `to-top*` 版权立绘、无 `config/`；7814 隔离验收 frontend `20261204af` 与健康通过，验收后已恢复安装版 7810。
 - 清理：回滚资料只保留 `publish-20261204ac-*` 与 `publish-20261204ad-*` 两个清单（6 个 blob，28.0MB）；删除旧清单 16 份与未引用 blob 153 个（183.2MB）。另删除 `pack-build` / `release-build` / `release-dist`、旧候选 `packages/20261204k`、`_dev_runtime` 下 306 个测试遗留临时目录（135.3MB）与 `smoke_*` 目录；保留 `packages/vixiq` 最新候选与发布 zip。
 - 发布包不内置用户配置和数据；首次启动在程序目录生成 `config/user.json`。
 
