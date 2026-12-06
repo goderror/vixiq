@@ -1156,6 +1156,23 @@ function wallLibraryDetails(entryId) {
   const status = f.source_status === 'missing' ? '源文件缺失（壁纸侧信息仍保留）'
     : f.source_status === 'outside' ? '源文件不在图库根内（仅壁纸记录）' : '正常';
   const available = (f.source_status == null || f.source_status === 'ok') && !!f.thumb;
+  // 图库原图也能直接设为桌面壁纸 (走 /api/wallpaper/apply, 只认库内已下载页)
+  const canDesktop = available && !!(f.source_artwork_id || f.artwork_id);
+  const groups = [
+    ['查看', [
+      ['preview', '预览原图'],
+      ...(srcAid ? [['work', '在图库中查看来源作品']] : []),
+    ]],
+    ...(canDesktop ? [['设置', [['desktop', '设为桌面壁纸']]]] : []),
+    ['整理', [
+      ['owner', '更改壁纸归属'],
+      ['group', '移动到分组'],
+      ['rename', '重命名'],
+      [f.favorite ? 'unfavorite' : 'favorite', f.favorite ? '取消收藏' : '收藏'],
+      ['labels', '壁纸标签…'],
+    ]],
+    ['移除', [['trash', '移出壁纸库…']]],
+  ];
   wallModal('图库原图详情与操作', `<div class="wf-detail">${available
     ? `<img class="wf-detail-img" src="${esc(safeThumb(f.thumb, f))}" alt="图库原图预览">`
     : `<div class="wf-detail-img wf-detail-unavailable">来源不可用<br>${esc(status)}</div>`}<div>
@@ -1172,20 +1189,7 @@ function wallLibraryDetails(entryId) {
     <button id="wf-lib-copy" type="button" class="btn ghost">复制完整路径</button>
     ${sourceUrl ? `<a class="btn" href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">查看来源链接 ↗</a>` : ''}
     </div></div>
-    <div class="wf-detail-actions">${[
-      ['查看', [
-        ['preview', '预览原图'],
-        ...(srcAid ? [['work', '在图库中查看来源作品']] : []),
-      ]],
-      ['整理', [
-        ['owner', '更改壁纸归属'],
-        ['group', '移动到分组'],
-        ['rename', '重命名'],
-        [f.favorite ? 'unfavorite' : 'favorite', f.favorite ? '取消收藏' : '收藏'],
-        ['labels', '壁纸标签…'],
-      ]],
-      ['移除', [['trash', '移出壁纸库…']]],
-    ].map(([label, actions]) => `<div><h4>${label}</h4>${actions.map(([id, title]) => `<button class="btn${id === 'trash' ? ' danger' : ''}" data-wall-action="${id}" data-entry-id="${esc(key)}">${title}</button>`).join('')}</div>`).join('')}</div>`);
+    <div class="wf-detail-actions">${groups.map(([label, actions]) => `<div><h4>${label}</h4>${actions.map(([id, title]) => `<button class="btn${id === 'trash' ? ' danger' : ''}" data-wall-action="${id}" data-entry-id="${esc(key)}">${title}</button>`).join('')}</div>`).join('')}</div>`);
   const copyBtn = document.getElementById('wf-lib-copy');
   if (copyBtn) copyBtn.onclick = () => wallCopyText(f.path || f.rel, '已复制完整路径');
 }
@@ -1675,8 +1679,12 @@ function wallSyncSelectionUI() {
   }
   const detailLabel = document.getElementById('wf-batch-detail-label');
   if (detailLabel) detailLabel.textContent = single ? '查看壁纸详情' : '查看所选…';
+  // 单选图库原图也能直接设为壁纸; 无可用来源页的原图仍隐藏入口 (详情里同样隐藏)
+  const libCanDesktop = !!(only && only.kind === 'library' && only.thumb
+    && (only.source_status == null || only.source_status === 'ok')
+    && !!(only.source_artwork_id || only.artwork_id));
   const desktopSingle = document.getElementById('wf-batch-desktop-single');
-  if (desktopSingle) desktopSingle.hidden = !single || hasLib;
+  if (desktopSingle) desktopSingle.hidden = !single || (hasLib && !libCanDesktop);
   const desktopMultiWrap = document.getElementById('wf-batch-desktop-multi-wrap');
   if (desktopMultiWrap) desktopMultiWrap.hidden = single || hasLib;
   const desktopMulti = document.getElementById('wf-batch-desktop-multi');
@@ -2467,9 +2475,24 @@ async function wallAction(action, explicit) {
     if (!aid) { toast(first.kind === 'library' ? '该原图没有可确认的来源作品' : '该壁纸尚未归属作品', 'info'); return; }
     closeLibModal(); switchTab('library'); $('#lib-search-input').value = aid; loadLibrary(); return;
   }
-  // 桌面设置与 Windows 回收仍只适用于实体; 统一移出可混合处理
-  if (['desktop', 'delete'].includes(action) && libs.length) {
-    toast('桌面设置和 Windows 回收只适用于壁纸夹文件；原图引用请使用「移出壁纸库」', 'info');
+  // 桌面设置: 实体壁纸走原版本选择器; 图库原图直接走库内页的裁剪/设壁纸流程
+  if (action === 'desktop' && libs.length) {
+    if (entries.length !== 1) {
+      toast('设为桌面壁纸请只选择一张图库原图', 'info');
+      return;
+    }
+    const f = libs[0];
+    const aid = String(f.source_artwork_id || f.artwork_id || '');
+    const pn = Number(f.source_page_num ?? f.page_num ?? 0);
+    if (!aid) { toast('这张图库原图没有可用的作品页记录', 'err'); return; }
+    if (!f.thumb) { toast('来源文件不可用，无法设为壁纸', 'err'); return; }
+    closeLibModal();
+    openWallCrop(aid, pn, wallFullUrl(f.thumb));
+    return;
+  }
+  // Windows 回收仍只适用于实体壁纸文件
+  if (action === 'delete' && libs.length) {
+    toast('Windows 回收只适用于壁纸夹文件；图库原图请使用「移出壁纸库」', 'info');
     return;
   }
   let stable;

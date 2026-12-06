@@ -1,11 +1,18 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版为 `20261204ae`（built_at 2026-12-07 03:36:23，7810 健康）；GitHub v1.1.0 Release 附件仍为 `20261204ad`。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版为 `20261204af`（前端热同步，exe built_at 仍为 2026-12-07 03:36:23，7810 健康）；GitHub v1.1.0 Release 附件仍为 `20261204ad`。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
+
+## 20261204af 壁纸管理图库原图直接设为桌面壁纸（源码 `20261204af`）
+
+- 问题：壁纸管理的「图库原图」详情没有「设为桌面壁纸」，批量菜单单选原图时也被隐藏。
+- 修复：详情新增「设置 → 设为桌面壁纸」，只对来源可用且存在来源作品页/归属作品的原图显示；点击后关闭详情，调用 `openWallCrop(source_artwork_id, source_page_num, wallFullUrl(thumb))` 进入现有裁剪流程（`/api/wallpaper/apply` 只认库内已下载页，不接受任意路径）。批量菜单单选一张可用原图时同样显示；混选或多选仍只对壁纸夹文件开放。
+- 验证：`node --check` 两个前端文件通过；全量冒烟 **205/205**（`_smoke_af.log`，318.40s）；T181/T184 单独复跑通过（新增详情与批量入口接线断言）；源码 + 候选配置在 7813 合成数据实测：详情出现「设为桌面壁纸」→ 点击打开裁剪预览 → 取消后桌面壁纸未变，PASS。
+- 部署：仅前端 `wallpaper-admin.js` / `index.html` 热同步到候选包、`dist/vixiq` 与 `D:\Program Files\Vixiq`（各 2 项替换、810 项相同跳过，config 哈希未变；安装版未重启）；7810 `/api/version` frontend `20261204af-...`、健康。回滚清单 `_dev_runtime/backups/publish-20261204af-20261207-035910.json`，备份新增 212,591 字节。
 
 ## 20261204ae 小控件缩略图与壁纸索引快速溯源（源码 `20261204ae`）
 
