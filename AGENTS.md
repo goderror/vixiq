@@ -11,7 +11,7 @@
 
 - 版本：`v1.1.0` annotated 标签已从旧的「准备 v1.1.0」提交移动到 `c5fd322`；CHANGELOG 1.1.0 更新为 2026-12-07，补入壁纸首屏提速、安全模式单张显示/已失效作品、作者 Shift 多选、三管理页手势与图库轻提示。
 - Release：<https://github.com/goderror/vixiq/releases/tag/v1.1.0>，附件 `vixiq-v1.1.0-win64.zip`（126,814,081 字节，state=uploaded）。发布包用 `VIXIQ_RELEASE=1` 单独构建，已核对无 `to-top*` 版权立绘、无 `config/`；7814 隔离验收 frontend `20261204ad` 与健康通过，验收后已恢复安装版 7810。
-- 清理：回滚资料只保留 `publish-20261204ac-*` 与 `publish-20261204ad-*` 两个清单（6 个 blob，28.0MB）；删除旧清单 16 份与未引用 blob 153 个（183.2MB）。另删除 `pack-build` / `release-build` / `release-dist`、旧候选 `packages/20261204k` 与 `smoke_*` 临时目录；保留 `packages/vixiq` 最新候选与发布 zip。
+- 清理：回滚资料只保留 `publish-20261204ac-*` 与 `publish-20261204ad-*` 两个清单（6 个 blob，28.0MB）；删除旧清单 16 份与未引用 blob 153 个（183.2MB）。另删除 `pack-build` / `release-build` / `release-dist`、旧候选 `packages/20261204k`、`_dev_runtime` 下 306 个测试遗留临时目录（135.3MB）与 `smoke_*` 目录；保留 `packages/vixiq` 最新候选与发布 zip。
 - 发布包不内置用户配置和数据；首次启动在程序目录生成 `config/user.json`。
 
 ## 20261204ad 已失效作品不再一律打码（源码 `20261204ad`）
