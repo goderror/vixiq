@@ -398,6 +398,14 @@ def fetch_thumb(port: int, info: "dict | None") -> "Image.Image | None":
     """当前壁纸缩略图 (服务端按原图裁好返回, 省得小控件拉 7MB 大图)。"""
     if not info or not info.get("active"):
         return None
+    # 安全模式: 只有接口明确普通(is_r18==0)才拉真实缩略图; 未知/冲突/R18 一律不请求像素。
+    try:
+        from utils.config import load_config
+        _sm = bool((load_config().get("safemode") or {}).get("enabled"))
+    except Exception:
+        _sm = True
+    if _sm and info.get("is_r18") != 0:
+        return None
     f = info.get("file") or {}
     if not f.get("name"):
         return None

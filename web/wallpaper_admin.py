@@ -10,6 +10,10 @@ from urllib.parse import quote
 
 from flask import jsonify, request
 
+from core.wallpaper_trace import (
+    combine_ratings, md5_cached, md5_rating_map, page_rows_by_rel,
+)
+
 _LOCK = threading.RLock()
 
 
@@ -64,7 +68,7 @@ def register(app, server, notify):
         return ids
 
     def targets(data):
-        if server._WALL_FILES.get('status') == 'scanning':
+        if server._wall_scan_active():
             raise ValueError('归属扫描进行中，请结束后再整理')
         _wall_dir, files, invalid = server._wall_stable_targets(data)
         if invalid:
@@ -623,24 +627,69 @@ def register(app, server, notify):
     def trash_list():
         with server._db() as db:
             rows = db.conn.execute('SELECT * FROM wallpaper_trash ORDER BY trashed_at DESC').fetchall()
+            trash_root = server._trash_root()
+            md5_by_wall = {}
+            for row in rows:
+                try:
+                    fp = trash_root / str(row['trash_rel'] or '')
+                    md5_by_wall[str(row['id'])] = md5_cached(fp) if fp.is_file() else ''
+                except Exception:
+                    md5_by_wall[str(row['id'])] = ''
+            md5_map = md5_rating_map(db.conn, md5_by_wall.values())
             items = []
             for row in rows:
                 metadata = json.loads(row['metadata_json'])
-                work = db.conn.execute('SELECT is_r18 FROM artworks WHERE artwork_id=?', (metadata.get('artwork_id'),)).fetchone()
+                owner_aid = str(metadata.get('artwork_id') or '')
+                src_aid = str(metadata.get('source_artwork_id') or '')
+                kind = str(metadata.get('match_kind') or '')
+                work = db.conn.execute(
+                    'SELECT is_r18 FROM artworks WHERE artwork_id=?',
+                    (owner_aid or None,)).fetchone()
+                # 真实来源与当前归属都参与分级; 来源已保存但作品缺失同样保持未知。
+                source = (db.conn.execute(
+                    'SELECT is_r18 FROM artworks WHERE artwork_id=?',
+                    (src_aid,)).fetchone() if src_aid else None)
+                # 回收件同样按「文件字节命中的所有页 + 真实来源 + 当前归属」合成。
+                md5 = md5_by_wall.get(str(row['id'])) or ''
+                md5_hits = list(md5_map.get(md5, [])) if md5 else []
+                ratings = list(md5_hits)
+                if src_aid:
+                    ratings.append(None if source is None or source[0] is None
+                                  else int(source[0]))
+                elif kind in ('md5', 'name', 'visual'):
+                    ratings.append(None)      # 旧记录没有真实来源列: 不凭当前归属放行
+                if owner_aid:
+                    if kind in ('', 'manual') and not src_aid and not md5_hits:
+                        # 手工归属(或旧记录缺来源)且无独立内容命中: 不能证明来源普通
+                        ratings.append(None)
+                    else:
+                        ratings.append(None if work is None or work[0] is None
+                                      else int(work[0]))
                 items.append({'id': row['id'], 'name': row['original_name'], 'trashed_at': row['trashed_at'],
-                              'is_r18': work[0] if work else None, 'size': metadata.get('size', 0),
+                              'is_r18': combine_ratings(ratings), 'size': metadata.get('size', 0),
                               'thumb': '/api/local-img?root=trash&thumb=1&p=' + quote(row['trash_rel'], safe='')})
             groups = {int(r['id']): str(r['name'] or '')
                       for r in db.conn.execute('SELECT id,name FROM wallpaper_groups')}
             lib_rows = db.conn.execute(
                 "SELECT * FROM wallpaper_library_entries WHERE removed_at IS NOT NULL "
                 "ORDER BY removed_at DESC").fetchall()
+            lib_aids = sorted({str(e['source_artwork_id'] or '') for e in lib_rows
+                               if str(e['source_artwork_id'] or '')})
+            lib_ratings = {}
+            if lib_aids:
+                for i in range(0, len(lib_aids), 400):
+                    chunk = lib_aids[i:i + 400]
+                    for r in db.conn.execute(
+                            "SELECT artwork_id, is_r18 FROM artworks WHERE artwork_id IN ("
+                            + ",".join("?" for _ in chunk) + ")", chunk):
+                        lib_ratings[str(r['artwork_id'])] = (
+                            None if r['is_r18'] is None else int(r['is_r18']))
         try:
             img_root = Path(server.paths.user_data(
                 server._config["paths"].get("img_subdir") or "img")).resolve()
         except Exception:
             img_root = None
-        lib_items = []
+        lib_pre = []
         for e in lib_rows:
             raw = str(e['source_path'] or '')
             fp, exists, rel = None, False, ''
@@ -654,6 +703,28 @@ def register(app, server, notify):
                     rel = ''
             status = 'ok' if (exists and rel) else ('missing' if not exists else 'outside')
             try:
+                fsize = int(fp.stat().st_size) if exists and fp is not None else 0
+                ver = int(fp.stat().st_mtime) if exists and fp is not None else 0
+            except OSError:
+                fsize, ver, status = 0, 0, 'missing'
+            md5 = ''
+            if exists and fp is not None:
+                try:
+                    md5 = md5_cached(fp) or ''
+                except Exception:
+                    md5 = ''
+            lib_pre.append((e, fp, exists, rel, status, fsize, ver, md5))
+        try:
+            with server._db() as db:
+                lib_md5_map = md5_rating_map(db.conn, [x[7] for x in lib_pre])
+                lib_rel_map = page_rows_by_rel(
+                    db.conn, [x[3] for x in lib_pre if x[3]])
+        except Exception:
+            lib_md5_map, lib_rel_map = {}, {}
+        lib_items = []
+        for e, fp, exists, rel, status, fsize, ver, md5 in lib_pre:
+            raw = str(e['source_path'] or '')
+            try:
                 labels = [str(x) for x in json.loads(e['labels_json'] or '[]')]
             except Exception:
                 labels = []
@@ -662,11 +733,18 @@ def register(app, server, notify):
                 gname = groups.get(int(gid), '') if gid is not None else ''
             except (TypeError, ValueError):
                 gname = ''
-            try:
-                fsize = int(fp.stat().st_size) if exists and fp is not None else 0
-                ver = int(fp.stat().st_mtime) if exists and fp is not None else 0
-            except OSError:
-                fsize, ver, status = 0, 0, 'missing'
+            regs = lib_rel_map.get(rel.replace('\\', '/').strip('/').lower()) or []
+            matched = [x for x in regs if md5 and x['md5'] == md5]
+            ratings = list(lib_md5_map.get(md5, [])) if md5 else []
+            if regs and not matched:
+                ratings.append(None)          # 同名替换/内容已变, 路径登记失效
+            src_aid = str(e['source_artwork_id'] or '')
+            if src_aid:
+                if matched:
+                    sr = lib_ratings.get(src_aid)
+                    ratings.append(None if sr is None else int(sr))
+                else:
+                    ratings.append(None)      # 来源登记无法用当前文件核实
             lib_items.append({
                 'entry_id': f"lib:{int(e['id'])}",
                 'name': str(e['wallpaper_name'] or '') or (fp.name if fp is not None else (
@@ -674,7 +752,8 @@ def register(app, server, notify):
                 'removed_at': str(e['removed_at'] or ''),
                 'removed_reason': str(e['removed_reason'] or ''),
                 'source_status': status,
-                'source_artwork_id': str(e['source_artwork_id'] or ''),
+                'source_artwork_id': src_aid,
+                'is_r18': combine_ratings(ratings),
                 'favorite': bool(e['favorite']),
                 'labels': labels,
                 'group_id': gid,
@@ -682,7 +761,8 @@ def register(app, server, notify):
                 'owner_mode': str(e['owner_mode'] or 'inherit'),
                 'size': fsize,
                 'path': str(fp) if fp is not None else raw,
-                'thumb': ('/api/local-img?p=' + quote(rel, safe='') + '&thumb=1&_img_v=' + str(ver))
+                'thumb': ('/api/local-img?p=' + quote(rel, safe='') + '&thumb=1&_img_v='
+                          + str(ver) + '&wp=1')
                 if status == 'ok' else '',
             })
         return {'ok': True, 'items': items, 'library_items': lib_items}
@@ -729,7 +809,7 @@ def register(app, server, notify):
     def trash_action(action):
         if action not in ('restore', 'purge'):
             raise ValueError('无效操作')
-        if action == 'restore' and server._WALL_FILES.get('status') == 'scanning':
+        if action == 'restore' and server._wall_scan_active():
             raise ValueError('归属扫描进行中，请结束后再恢复')
         data = body()
         ids = data.get('ids')

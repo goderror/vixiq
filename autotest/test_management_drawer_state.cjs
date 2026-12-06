@@ -26,8 +26,8 @@ test('下滑超过阈值收起', () => {
   assert.strictEqual(s.compact, true);
 });
 
-// 2. 向上真实滚到顶自然展开
-test('向上滚到顶自然展开', () => {
+// 2. 收起后滚到顶不再自动展开, 交给顶部跟手阈值
+test('向上滚到顶保持收起', () => {
   const s = make();
   s.input(1, 0);
   s.scroll(400);
@@ -35,8 +35,9 @@ test('向上滚到顶自然展开', () => {
   s.input(-1, 400);
   assert.strictEqual(s.scroll(160), false, '还在半途不展开');
   assert.strictEqual(s.compact, true);
-  assert.strictEqual(s.scroll(0), true);
-  assert.strictEqual(s.compact, false);
+  assert.strictEqual(s.scroll(0), false, '到顶也不立即展开');
+  assert.strictEqual(s.compact, true);
+  assert.strictEqual(s.canPull(0), true);
 });
 
 // 3. 无意图的程序化回顶不展开
@@ -50,7 +51,7 @@ test('无意图钳制不改变状态', () => {
   assert.strictEqual(s.compact, true, '筛选/分页钳制不能自动展开');
 });
 
-// 4. 显式在顶部收起后，等待下一轮向上意图
+// 4. 显式在顶部收起后，等待下一轮向上意图；顶部上拉交给控制器跟手
 test('顶部显式收起等待新向上意图', () => {
   const s = make();
   s.toggle(0); // auto 展开 -> 固定展开
@@ -62,7 +63,9 @@ test('顶部显式收起等待新向上意图', () => {
   s.input(0, 0);
   s.scroll(0);
   assert.strictEqual(s.compact, true, '静止在顶部不自动重新展开');
-  assert.strictEqual(s.input(-1, 0), true);
+  assert.strictEqual(s.input(-1, 0), false, '顶部上拉由控制器做阻尼');
+  assert.strictEqual(s.canPull(0), true);
+  assert.strictEqual(s.expand(), true);
   assert.strictEqual(s.compact, false);
 });
 
@@ -90,8 +93,8 @@ test('布局锁阻止自动开合', () => {
   assert.strictEqual(s.compact, true);
   s.settle(100);
   s.input(-1, 100);
-  assert.strictEqual(s.scroll(0), true);
-  assert.strictEqual(s.compact, false);
+  assert.strictEqual(s.scroll(0), false);
+  assert.strictEqual(s.compact, true);
 });
 
 // 7. focusedExtra 阻止收起
@@ -128,12 +131,15 @@ function controllerFixture() {
   state.mode = 'auto';
   state.compact = true;
   state.collapsedAtTop = false;
-  const screen = { compact: true, paints: 0 };
+  const screen = { compact: true, paints: 0, pull: 0 };
   const context = vm.createContext({
     state, active: 'wallpapers', main: { scrollTop: 0 }, intentAt: 0,
     INTENT_TTL: 1800, document: { activeElement: { tagName: 'MAIN' } },
     Date, focusedExtra: () => false, inScrollableOverlay: () => false,
     paint: () => { screen.compact = state.compact; screen.paints++; },
+    pullEligible: () => true,
+    addPull: (d) => { screen.pull += d; },
+    resetPull: () => { screen.pull = 0; },
   });
   for (const [from, to] of [
     ['  function setIntent(', '  function decayIntent('],
@@ -156,11 +162,19 @@ test('控制器：Home 回顶展开', () => {
   assert.equal(f.screen.paints, 1);
 });
 
-test('控制器：顶部向上滚轮立即展开', () => {
+test('控制器：顶部 ArrowUp 明确展开', () => {
   const f = controllerFixture();
-  vm.runInContext('onWheel({deltaY:-30,target:{}})', f.context);
+  vm.runInContext("onKeydown({key:'ArrowUp'})", f.context);
   assert.equal(f.screen.compact, false);
   assert.equal(f.screen.paints, 1);
+});
+
+test('控制器：顶部向上滚轮先进入跟手阻尼', () => {
+  const f = controllerFixture();
+  vm.runInContext('onWheel({deltaY:-30,target:{},cancelable:false})', f.context);
+  assert.equal(f.screen.compact, true, '轻拉不立即展开');
+  assert.equal(f.screen.paints, 0);
+  assert.ok(f.screen.pull > 0, '应累计跟手距离');
 });
 
 test('控制器：顶部向下滚轮不展开', () => {

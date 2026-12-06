@@ -18,8 +18,9 @@ const WF_MENUS = ['wf-sort-menu', 'wf-filters', 'wf-tools-menu', 'wf-batch-menu'
 let _wfMenuTrigger = null;
 
 function wallLibraryEntries(d) {
-  // 完整活动条目: 含来源缺失/根外的虚拟条目; 旧 API 回退到可浏览列表
-  return (d && (d.library_entries || d.library_items)) || [];
+  // 完整活动条目: 含来源缺失/根外的虚拟条目。2026-12-05 起 API 默认只回一份
+  // library_items (即完整列表); library_entries 仅为旧调用方保留。
+  return (d && (d.library_items || d.library_entries)) || [];
 }
 
 // 精确作品标签只认当前所属作品的只读标签; 与同名壁纸标签分开。
@@ -964,12 +965,14 @@ function wallOptions(el, options) {
 
 async function wallFilesLoad() {
   const seq = ++WFA.loading;
+  const modeAt = safemode;   // 切换安全模式后, 旧模式发起的回包一律丢弃
   try {
+    // compact=1: 壁纸页只要一份完整列表 (含缺失/根外条目); 默认无参数仍保留旧的两字段契约
     const [d, groups] = await Promise.all([
-      api('/api/wallpaper/files'),
+      api('/api/wallpaper/files?compact=1'),
       api('/api/wallpaper/groups'),
     ]);
-    if (seq !== WFA.loading) return;
+    if (seq !== WFA.loading || modeAt !== safemode) return;
     if (!d?.ok || !groups?.ok) throw new Error(d?.error || groups?.msg || '读取失败');
     WFD = d; WFA.groups = groups.items || [];
     const libEntries = wallLibraryEntries(d);
@@ -1005,7 +1008,55 @@ async function wallFilesLoad() {
       toast('分组筛选已失效，已恢复全部分组', 'info');
     }
     wallFilesPaint();
+    // 启用态的分级已经到手: 结束「先占位」过渡并恢复当前卡片/预览
+    if (typeof safemodeSettlePending === 'function') safemodeSettlePending();
+    // 旧索引身份令牌正在后台补齐: 复用现有扫描进度轮询, 完成后会自动重载列表
+    if (d.identity_upgrade && WF_SCAN.status !== 'scanning') wallFilesPoll();
+    // 图库原图后台补登记: 完成后自动合并同一版本列表, 不打断筛选/页码/滚动/选区
+    if (d.library_backfill) wallLibBackfillPoll();
   } catch (e) { if (seq === WFA.loading) $('#wf-result').innerHTML = `<div class="hint err-text">${esc(e.message)}</div>`; }
+}
+
+// 轮询后台补登记状态 (轻量)。完成后不立即合并: 用户正在编辑或详情弹窗未关时
+// 保持待合并, 直到弹窗关闭且操作空闲才更新列表, 保留筛选/页码/滚动/选区。
+let _wfLibBackfillTimer = null;
+let _wfLibMergePending = false;
+let _wfLibMergeRetry = null;
+
+function _wallModalVisible() {
+  const m = $('#lib-modal');
+  return !!m && m.style.display && m.style.display !== 'none';
+}
+
+function wallMergeAfterBackground() {
+  _wfLibMergePending = true;
+  wallLibMergeTick();
+}
+
+function wallLibMergeTick() {
+  if (!_wfLibMergePending) return;
+  if (WFA.busy || _wallModalVisible()) {
+    if (!_wfLibMergeRetry) {
+      _wfLibMergeRetry = setTimeout(() => {
+        _wfLibMergeRetry = null;
+        wallLibMergeTick();
+      }, 700);
+    }
+    return;
+  }
+  _wfLibMergePending = false;
+  wallFilesLoad();
+}
+
+function wallLibBackfillPoll() {
+  if (_wfLibBackfillTimer) return;
+  _wfLibBackfillTimer = setInterval(async () => {
+    let s = null;
+    try { s = await api('/api/wallpaper/files/scan/status'); } catch (e) { return; }
+    if (!s || typeof s !== 'object' || s.library_backfill) return;
+    clearInterval(_wfLibBackfillTimer); _wfLibBackfillTimer = null;
+    wallMergeAfterBackground();
+  }, 1500);
 }
 
 function wallFilesCard(f) {
@@ -1030,7 +1081,7 @@ function wallFilesCard(f) {
     <div class="wf-meta"><div class="wf-name">${f.favorite ? '★ ' : ''}${esc(f.name)}</div>
       <div class="wf-line">${esc(owner)}</div>
       <div class="wf-line">${esc(f.author_name || '')} ${f.width}×${f.height} · ${fmtSize(f.size)} · ${esc(f.format)}</div>
-      <div class="wf-badges"><span class="wf-tag ${f.artwork_id ? '' : 'orphan'}">${esc(f.group_name || '未分组')}</span>${(f.labels || []).map(t => `<span class="wf-tag">${esc(t)}</span>`).join('')}</div>
+      <div class="wf-badges"><span class="wf-tag ${f.artwork_id ? '' : 'orphan'}">${esc(f.group_name || '未分组')}</span>${f.identity_pending ? '<span class="wf-tag pending" title="索引身份待后台核验；安全模式下图片保持占位">待核验</span>' : ''}${(f.labels || []).map(t => `<span class="wf-tag">${esc(t)}</span>`).join('')}</div>
     </div></article>`;
 }
 
@@ -1142,8 +1193,10 @@ function wallLibraryDetails(entryId) {
 function wallFolderInfo() {
   const d = WFD || {}, stats = d.stats || {};
   const dir = d.dir || '';
-  // 图库原图登记数(library_refs)与当前可浏览数分开: 登记项可能在图库根外或暂时读不到
-  const libBrowsable = (d.library_items || []).length;
+  // 图库原图登记数(library_refs)与当前可浏览数分开: 登记项可能在图库根外或暂时读不到。
+  // library_items 现在是一份完整列表, 可浏览数按 source_status 统计。
+  const libBrowsable = (d.library_items || []).filter(
+    x => x.source_status == null || x.source_status === 'ok').length;
   const libRefs = Number(stats.library_refs
     ?? Math.max(0, Number(stats.library_total || 0) - (d.items || []).length));
   const gap = Math.max(0, libRefs - libBrowsable);
@@ -2722,6 +2775,7 @@ async function wallTrashLoad() {
   const cont = $('#trash-result');
   try {
     const r = await api('/api/wallpaper/trash');
+    if (trashKind !== 'wallpaper') return;   // 期间已切到别的回收站视图, 丢弃迟到回包
     if (!r?.ok) throw new Error(r?.msg || '读取失败');
     wallTrashItems = r.items || [];
     wallTrashLibItems = r.library_items || [];
@@ -2756,7 +2810,10 @@ async function wallTrashLoad() {
       });
     }
     loadTrashBadge();
-  } catch (e) { cont.innerHTML = `<div class="hint err-text">${esc(e.message)}</div>`; }
+  } catch (e) {
+    if (trashKind !== 'wallpaper') return;
+    cont.innerHTML = `<div class="hint err-text">${esc(e.message)}</div>`;
+  }
 }
 async function wallTrashAct(action, ids, skipConfirm) {
   if (WFA.busy) return;

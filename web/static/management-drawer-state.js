@@ -34,16 +34,16 @@
     }
 
     // 方向输入：-1 向上，1 向下，0 无意图。
-    // 顶部短列表没有滚动事件，靠这里的直接输入触发展开。
+    // 顶部短列表没有滚动事件；顶部上拉具体由控制器做跟手/阻尼，这里只记录意图。
     input(direction, top) {
       this.intent = direction < 0 ? -1 : direction > 0 ? 1 : 0;
-      if (this.layout) return false;
-      if (this.mode === 'pinned') return false;
-      if (direction < 0 && this.compact && top <= 2) {
-        this._expand();
-        return true;
-      }
       return false;
+    }
+
+    // 已在顶部且菜单自动收起时，才允许跟手拉动 (滚轮/手指)。
+    canPull(top = this.lastTop) {
+      if (this.layout || this.mode === 'pinned' || !this.compact) return false;
+      return Number(top) <= 2;
     }
 
     // 滚动回调：只凭真实滚动方向与意图自动开合，布局钳制不改变状态。
@@ -54,11 +54,8 @@
       if (this.mode === 'pinned') return false;
 
       if (this.compact) {
-        // 向上滚到顶：自然展开；显式在顶收起后需新一轮向上意图
-        if (top <= 2 && delta < 0 && this.intent < 0 && !this.collapsedAtTop) {
-          this._expand();
-          return true;
-        }
+        // 收起后不再「滚到顶就展开」: 到顶后要继续主动上拉，
+        // 由控制器的跟手阻尼达到阈值才展开 (避免滑到顶就弹菜单)。
         return false;
       }
 

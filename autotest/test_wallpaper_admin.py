@@ -201,11 +201,16 @@ class WallpaperAdminTests(WallpaperFixture):
         self.assertEqual(before, {p.name: hashlib.md5(p.read_bytes()).hexdigest() for p in self.img.iterdir()})
 
     def test_bitmap_and_tiff_full_previews_keep_dimensions(self):
-        for suffix in ('bmp', 'tiff'):
-            name = 'format.' + suffix
-            Image.new('RGB', (800, 600), 'blue').save(self.wall / name)
-            with self.client.get('/api/local-img?root=wall&p=' + name) as response:
-                self.assertEqual(response.status_code, 200)
-                from io import BytesIO
-                with Image.open(BytesIO(response.data)) as image:
-                    self.assertEqual(image.size, (800, 600))
+        # 本用例只验证 BMP/TIFF 预览的尺寸保留; 安全模式会按「未核实的壁纸文件」
+        # 遮挡, 这里按产品行为显式关闭安全模式后再比对真实像素。
+        config = server.load_config()
+        config.setdefault('safemode', {})['enabled'] = False
+        with patch.object(server, 'load_config', return_value=config):
+            for suffix in ('bmp', 'tiff'):
+                name = 'format.' + suffix
+                Image.new('RGB', (800, 600), 'blue').save(self.wall / name)
+                with self.client.get('/api/local-img?root=wall&p=' + name) as response:
+                    self.assertEqual(response.status_code, 200)
+                    from io import BytesIO
+                    with Image.open(BytesIO(response.data)) as image:
+                        self.assertEqual(image.size, (800, 600))

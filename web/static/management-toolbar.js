@@ -13,6 +13,16 @@
   var MODE_KEY = 'vixiq.mgmt.mode.v1';
   var PEEK_DELAY = 160;       // 标签栏悬停的浅延迟
   var PEEK_CLOSE_DELAY = 220;
+  var RESULT_IDS = { library: 'lib-result', authors: 'authors-result', wallpapers: 'wf-result' };
+  var PULL_THRESHOLD = 200;   // 拉动累计达到该值后松手展开 (滚轮约 7 格 / 触屏约 7 次)
+  var PULL_MAX = 64;          // 列表最大跟手位移
+  var PULL_RATIO = 0.55;      // 累计 → 位移的阻尼
+  var PULL_IDLE = 240;        // 滚轮停手后回弹等待
+  var reduceMotion = false;
+  try {
+    reduceMotion = !!(window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch (e) {}
 
   var main = document.querySelector('main');
   if (!main) return;
@@ -64,6 +74,11 @@
 
   function isActive(name) { return name === active; }
   function activeToolbar() { return active ? toolbars[active] : null; }
+  function activeResult() {
+    if (!active) return null;
+    var id = RESULT_IDS[active];
+    return id ? document.getElementById(id) : null;
+  }
 
   function focusedExtra() {
     var t = activeToolbar();
@@ -170,6 +185,7 @@
   }
 
   function scheduleMeasure() {
+    if (pullAccum > 0) settlePull(false);   // 重排/尺寸变化时清理临时位移
     if (measureRaf) return;
     measureRaf = requestAnimationFrame(function () {
       measureRaf = 0;
@@ -198,6 +214,7 @@
 
   function peekOpen() {
     if (!peekEligible() || peekSuppress) return;
+    resetPull(false);
     clearTimeout(peekTimer);
     if (!main.classList.contains('management-peek')) {
       peekNoAnim();
@@ -295,6 +312,125 @@
     });
   }
 
+  // ---- 顶部跟手拉动 / 阻尼回弹 ----
+  var pullAccum = 0, pullIdleTimer = 0, pullGen = 0, pullHint = null, pullExpanding = false;
+
+  function pullEligible() {
+    if (!active || dragging) return false;
+    try { return state.canPull(main.scrollTop); } catch (e) { return false; }
+  }
+
+  function ensurePullHint() {
+    if (pullHint) return pullHint;
+    pullHint = document.createElement('div');
+    pullHint.className = 'mgmt-pull-hint';
+    pullHint.setAttribute('aria-live', 'polite');
+    document.body.appendChild(pullHint);
+    return pullHint;
+  }
+
+  function hidePullHint() {
+    if (pullHint) pullHint.classList.remove('show');
+  }
+
+  function cleanupPullStyle(el) {
+    if (!el) return;
+    el.classList.remove('mgmt-pull-target');
+    el.style.transition = '';
+    el.style.transform = '';
+  }
+
+  function paintPull() {
+    var px = Math.min(PULL_MAX, pullAccum * PULL_RATIO);
+    var el = activeResult();
+    if (!el || px <= 0) { hidePullHint(); return; }
+    pullGen++;
+    el.classList.add('mgmt-pull-target');
+    el.style.transition = 'none';
+    el.style.transform = 'translate3d(0,' + px.toFixed(1) + 'px,0)';
+    var hint = ensurePullHint();
+    var t = activeToolbar();
+    var top = 64;
+    if (t && t.pager) {
+      var rect = t.pager.getBoundingClientRect();
+      if (rect.height) top = rect.bottom + 8;
+    }
+    hint.style.top = Math.round(top) + 'px';
+    hint.textContent = pullAccum >= PULL_THRESHOLD ? '松开展开菜单' : '继续下拉展开菜单';
+    hint.classList.add('show');
+  }
+
+  function settlePull(animate) {
+    clearTimeout(pullIdleTimer);
+    pullIdleTimer = 0;
+    pullAccum = 0;
+    hidePullHint();
+    var el = activeResult();
+    if (!el) return;
+    var gen = ++pullGen;
+    el.classList.add('mgmt-pull-target');
+    el.style.transition = (animate && !reduceMotion)
+      ? 'transform .18s cubic-bezier(.22,.61,.36,1)' : 'none';
+    el.style.transform = 'translate3d(0,0,0)';
+    if (animate && !reduceMotion) {
+      setTimeout(function () {
+        if (gen === pullGen) cleanupPullStyle(el);
+      }, 220);
+    } else {
+      cleanupPullStyle(el);
+    }
+  }
+
+  function resetPull(animate) {
+    clearTimeout(pullIdleTimer);
+    pullIdleTimer = 0;
+    touchActive = false;
+    if (pullAccum > 0) { settlePull(!!animate); return; }
+    var el = activeResult();
+    if (el) { pullGen++; cleanupPullStyle(el); }
+    hidePullHint();
+  }
+
+  function schedulePullIdle() {
+    clearTimeout(pullIdleTimer);
+    pullIdleTimer = setTimeout(function () {
+      pullIdleTimer = 0;
+      if (pullAccum > 0 && pullAccum < PULL_THRESHOLD) settlePull(true);
+    }, PULL_IDLE);
+  }
+
+  function addPull(distance, opts) {
+    opts = opts || {};
+    if (pullExpanding || !pullEligible()) return false;
+    pullAccum += Math.max(0, Number(distance) || 0);
+    if (opts.expandAtThreshold && pullAccum >= PULL_THRESHOLD) {
+      // 滚轮达标: 先还原位移, 再接入正常展开过渡
+      pullExpanding = true;
+      settlePull(true);
+      var changed = false;
+      try { changed = state.expand(); } catch (e) {}
+      if (changed) paint(false);
+      pullExpanding = false;
+      return true;
+    }
+    // 触屏达标也只显示「松开展开菜单」, 等手指抬起再展开
+    paintPull();
+    if (opts.idle) schedulePullIdle();
+    return true;
+  }
+
+  function finishTouchPull() {
+    var reached = pullAccum >= PULL_THRESHOLD;
+    touchActive = false;
+    if (pullAccum > 0) settlePull(true);
+    else hidePullHint();
+    if (reached) {
+      var changed = false;
+      try { changed = state.expand(); } catch (e) {}
+      if (changed) paint(false);
+    }
+  }
+
   // ---- wheel ----
   function inScrollableOverlay(el) {
     return !!(el && el.closest && el.closest('.combo-list, .lib-menu, .lib-redownload-menu, .dropdown-menu'));
@@ -305,6 +441,16 @@
     if (inScrollableOverlay(e.target)) return;
     var dy = e.deltaY;
     if (!dy) return;
+    if (dy > 0) resetPull(true);
+    if (dy < 0 && pullEligible()) {
+      // 已在顶部且菜单收起: 向上滚轮转为跟手拉动, 达到阈值再展开
+      if (e.cancelable) e.preventDefault();
+      decayIntent();
+      state.intent = -1;
+      intentAt = Date.now();
+      addPull(Math.min(Math.abs(dy), 48) * 0.75, { expandAtThreshold: true, idle: true });
+      return;
+    }
     decayIntent();
     var changed = setIntent(dy > 0 ? 1 : -1);
     if (!changed) {
@@ -325,13 +471,16 @@
 
   function onKeydown(e) {
     if (!active) return;
-    if (e.key === 'Escape' && main.classList.contains('management-peek')) {
-      // 只有焦点在临时菜单正文内才退回叠三角；页码/输入框/标签等保留原焦点
-      var t = activeToolbar();
-      var inMenu = !!(t && t.main && document.activeElement
-                      && t.main.contains(document.activeElement));
-      if (inMenu && peekBtn) peekBtn.focus();
-      peekClose(true);
+    if (e.key === 'Escape') {
+      if (pullAccum > 0) settlePull(true);   // 取消跟手: 立即回弹
+      if (main.classList.contains('management-peek')) {
+        // 只有焦点在临时菜单正文内才退回叠三角；页码/输入框/标签等保留原焦点
+        var t = activeToolbar();
+        var inMenu = !!(t && t.main && document.activeElement
+                        && t.main.contains(document.activeElement));
+        if (inMenu && peekBtn) peekBtn.focus();
+        peekClose(true);
+      }
       return;
     }
     if (isEditable(document.activeElement)) return;
@@ -348,6 +497,16 @@
     else if (k === 'ArrowUp' || k === 'PageUp') dir = -1;
     if (!dir) return;
     decayIntent();
+    if (dir < 0) {
+      // 键盘是明确动作: 顶部收起态直接展开, 不进入跟手阻尼
+      var canPullNow = false;
+      try { canPullNow = state.canPull(main.scrollTop); } catch (e2) {}
+      if (canPullNow) {
+        var chk = state.expand();
+        if (chk) paint(false);
+        return;
+      }
+    }
     var changed = setIntent(dir);
     if (!changed) {
       var fe = focusedExtra();
@@ -358,6 +517,7 @@
 
   // ---- touch ----
   var touchStartY = 0;
+  var touchStartX = 0;
   var touchActive = false;
 
   function onTouchStart(e) {
@@ -365,6 +525,7 @@
     if (!e.touches || e.touches.length !== 1) { touchActive = false; return; }
     touchActive = true;
     touchStartY = e.touches[0].clientY;
+    touchStartX = e.touches[0].clientX;
   }
 
   function onTouchMove(e) {
@@ -372,11 +533,28 @@
     if (!e.touches || e.touches.length !== 1) return;
     if (inScrollableOverlay(e.target)) return;
     var dy = e.touches[0].clientY - touchStartY;
+    var dx = e.touches[0].clientX - touchStartX;
     if (Math.abs(dy) <= 4) return;
+    if (Math.abs(dx) > Math.abs(dy)) {   // 横向触摸不进入菜单手势
+      touchActive = false;
+      resetPull(true);
+      return;
+    }
     decayIntent();
-    // 手指向下 = 内容上移 = 向上意图
+    // 手指向下 = 内容上移 = 向上意图; 顶部收起态转为跟手拉动
+    if (dy > 0 && pullEligible()) {
+      if (e.cancelable) e.preventDefault();
+      state.intent = -1;
+      intentAt = Date.now();
+      addPull(Math.min(dy, 32), { expandAtThreshold: false, idle: false });
+      touchStartY = e.touches[0].clientY;
+      touchStartX = e.touches[0].clientX;
+      return;
+    }
+    if (dy < 0) resetPull(true);
     var changed = setIntent(dy > 0 ? -1 : 1);
     touchStartY = e.touches[0].clientY;
+    touchStartX = e.touches[0].clientX;
     if (!changed) {
       var fe = focusedExtra();
       try { changed = state.scroll(main.scrollTop, { focusedExtra: fe }); } catch (err) {}
@@ -385,7 +563,15 @@
   }
 
   function onTouchEnd() {
+    if (!touchActive) return;
+    finishTouchPull();
+  }
+
+  function onTouchCancel() {
+    if (!touchActive) return;
     touchActive = false;
+    if (pullAccum > 0) settlePull(true);
+    else hidePullHint();
   }
 
   // ---- pointer：清意图 + 滚动条拖动 ----
@@ -406,6 +592,7 @@
     } else {
       state.intent = 0;
       intentAt = 0;
+      if (pullAccum > 0) settlePull(true);
     }
   }
 
@@ -421,6 +608,7 @@
     var toggle = e.target.closest && e.target.closest('.management-toggle');
     if (!toggle || !t.toggle || !t.bar.contains(toggle)) return;
     e.preventDefault();
+    resetPull(false);
     var before = state.mode;
     try { state.toggle(main.scrollTop); } catch (err) {}
     if (state.mode !== before) saveMode(active, state.mode);
@@ -449,6 +637,7 @@
     main.classList.toggle('management-page', isMgmt);
     if (isMgmt) {
       ++settleGen;
+      resetPull(false);
       active = name;
       peekClose(false);
       main.scrollTop = 0;
@@ -458,6 +647,7 @@
       paint(true);
       scheduleMeasure();
     } else {
+      resetPull(false);
       active = null;
       ++settleGen;
       main.classList.remove('management-compact');
@@ -489,11 +679,13 @@
     paintPeek();
 
     main.addEventListener('scroll', onScroll, { passive: true });
-    main.addEventListener('wheel', onWheel, { passive: true });
+    // 跟手拉动时需要 preventDefault 原生滚动/回弹, 因此这两项不能 passive
+    main.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('keydown', onKeydown);
     main.addEventListener('touchstart', onTouchStart, { passive: true });
-    main.addEventListener('touchmove', onTouchMove, { passive: true });
+    main.addEventListener('touchmove', onTouchMove, { passive: false });
     main.addEventListener('touchend', onTouchEnd, { passive: true });
+    main.addEventListener('touchcancel', onTouchCancel, { passive: true });
     main.addEventListener('pointerdown', onPointerDown, { passive: true });
     main.addEventListener('click', onToolbarClick);
     document.addEventListener('click', onToTopClick, true);
@@ -548,6 +740,7 @@
     // 其他页面（如扫描入口）需要暂时展开时使用；不改变持久模式
     window.managementMenuExpand = function () {
       if (!active) return false;
+      resetPull(false);
       var changed = false;
       try { changed = state.expand(); } catch (e) {}
       if (changed) paint(false);

@@ -24,10 +24,12 @@ import queue
 import re
 import shutil
 import sqlite3
+import stat as _statmod
 import threading
 import time
 import uuid
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request
@@ -63,6 +65,12 @@ from core.wallpaper_trace import (
     find_wall_dupes,
     WALL_DEEP_CACHE,
     trace_current_wallpaper,
+    combine_ratings,
+    file_change_token,
+    file_md5,
+    md5_cached,
+    md5_rating_map,
+    page_rows_by_rel,
 )
 # 壁纸夹归属索引: 壁纸管理页的扫描 / 列表 / 查重都走这张表 (core/wallpaper_index.py)
 from core.wallpaper_index import (
@@ -99,6 +107,9 @@ from utils.config import load_config
 from utils.file_backup import ensure_overwrite_backup
 from utils.file_identity import win_api as _adopt_win_api
 from utils.file_identity import unlink_if_identity as _unlink_by_identity
+from utils.file_identity import copy_if_content as _copy_if_content
+from utils.file_identity import content_check as _content_check
+from utils.file_identity import content_guard as _content_guard
 from utils.logger import build_reporter
 
 from web.event_bus import EventHub, WebReporter
@@ -2555,15 +2566,51 @@ def _ensure_stable(cache: Path, root_key: str, rel: str) -> None:
         pass
 
 
-def _thumb_cache_path(src: Path, root_key: str, rel: str) -> "Path | None":
+def _thumb_cache_path(src: Path, root_key: str, rel: str,
+                      token: "str | None" = None) -> "Path | None":
     """该源图对应的缩略图缓存路径 (只算路径, 不生成); 源文件读不到属性时返回 None。
-    缓存键含 mtime+size → 源图被替换后自动失效重算, 未变则长期命中。"""
+    缓存键含 mtime+size+变更令牌 → 源图被替换后自动失效重算, 未变则长期命中。
+    ``token`` 传入时使用调用方在受保护句柄上读到的令牌 (与发图核验绑定同一版本)。"""
     try:
         st = src.stat()
     except OSError:
         return None
-    key_src = f"{root_key}|{rel.replace(chr(92), '/')}|{st.st_mtime_ns}|{st.st_size}"
+    tok = file_change_token(src) if token is None else str(token)
+    key_src = (f"{root_key}|{rel.replace(chr(92), '/')}|{st.st_mtime_ns}|"
+               f"{st.st_size}|{tok}")
     return _thumb_dir() / f"{hashlib.md5(key_src.encode('utf-8')).hexdigest()}.jpg"
+
+
+def _render_thumb_bytes(data: bytes) -> "bytes | None":
+    """从已核验的内容字节生成缩略图 JPEG (不经过路径, 与发图版本绑定)。"""
+    try:
+        from io import BytesIO
+        from PIL import Image
+    except Exception:
+        return None
+    old_bomb = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = None
+    try:
+        with Image.open(BytesIO(data)) as im:
+            try:
+                im.draft("RGB", (_THUMB_MAX_PX, _THUMB_MAX_PX))
+            except Exception:
+                pass
+            im.thumbnail((_THUMB_MAX_PX, _THUMB_MAX_PX), Image.LANCZOS)
+            if im.mode in ("RGBA", "LA", "P"):
+                im = im.convert("RGBA")
+                bg = Image.new("RGB", im.size, (255, 255, 255))
+                bg.paste(im, mask=im.split()[-1])
+                out = bg
+            else:
+                out = im.convert("RGB")
+            buf = BytesIO()
+            out.save(buf, "JPEG", quality=82)
+            return buf.getvalue()
+    except Exception:
+        return None
+    finally:
+        Image.MAX_IMAGE_PIXELS = old_bomb
 
 
 def _thumb_cached(src: Path, root_key: str, rel: str) -> bool:
@@ -2900,13 +2947,261 @@ _WALL_OP_LOCK = threading.RLock()
 # ── 🖼 壁纸夹归属扫描 (壁纸管理页) ──
 # 快扫 (文件名/MD5) 秒级; 慢扫 (ORB 特征) 首次要加载整库特征, 上千张要跑几分钟 →
 # 后台线程 + 前端轮询进度。只写 wallpaper_files 索引, 不删任何文件。
-_WALL_FILES = {"status": "idle", "stage": "", "done": 0, "total": 0, "current": "",
-               "error": "", "at": 0.0, "result": None}
+_WALL_FILES = {"status": "idle", "stage": "", "mode": "", "done": 0, "total": 0,
+               "current": "", "error": "", "at": 0.0, "result": None}
 _WALL_FILES_LOCK = threading.Lock()
+
+# 旧索引身份升级 (2026-12-06): 列表请求不再同步全文哈希, 改为后台补齐变更令牌。
+# attempted: key=目录+文件名 -> (size, mtime_ns, token); 同一身份失败/变更后不重复读整文件,
+# 只有文件再次变化 (=stamp 变了) 才会重新核验。
+_WALL_IDENTITY_ATTEMPTED: "dict[str, tuple]" = {}
+_WALL_IDENTITY_LOCK = threading.Lock()
+
+
+def _wall_scan_active() -> bool:
+    """用户启动的全量归属扫描是否正在进行 (不含后台身份核验)。"""
+    with _WALL_FILES_LOCK:
+        return (_WALL_FILES.get("status") == "scanning"
+                and str(_WALL_FILES.get("mode") or "scan") != "identity")
+
+
+def _wall_identity_key(wall_dir: Path, name: str) -> str:
+    return str(Path(wall_dir).resolve()) + "\0" + str(name)
+
+
+def _wall_identity_stamp(p: Path):
+    try:
+        st = p.stat()
+        tok = file_change_token(p)
+    except OSError:
+        return None
+    return (int(st.st_size), int(st.st_mtime_ns), str(tok or ""))
+
+
+def _wall_identity_upgrade_task(wall_dir: Path, names: "list[str]") -> None:
+    """后台核验旧索引: 只补身份列 (md5/令牌/大小/时间), 不碰归属/分组/收藏/标签。
+
+    可信令牌的写入条件: 当前文件哈希成功, 复核期间大小/时间/令牌未变, 且与旧 MD5 一致。
+    文件已变、旧 MD5 缺失、令牌不可得或复核失败: 不写令牌, 保持未知/安全保护。
+    写入前按任务开始时的行快照做条件更新: 目录/行身份/当前文件版本任一变化都丢弃旧结果,
+    避免后台核验覆盖其它操作刚写入的新索引。
+    """
+    root = Path(wall_dir).resolve()
+    upgraded = changed = failed = skipped = stale = late = 0
+    hashed_count = 0
+    hash_bytes = 0
+    writes = []
+    t0 = time.time()
+    try:
+        rows = {str(r.get("file_name") or ""): r for r in _wall_list_files(_db)}
+        for i, name in enumerate(names, 1):
+            with _WALL_FILES_LOCK:
+                _WALL_FILES.update({"stage": "verify", "done": i,
+                                    "total": len(names), "current": name})
+            fp = root / name
+            # 逐条取当前行快照 (不在开始时缓存太久): 准备写入前再按快照复核。
+            try:
+                with _db() as db:
+                    raw = db.conn.execute(
+                        "SELECT dir, mtime, size, md5, change_token FROM wallpaper_files "
+                        "WHERE file_name=?", (name,)).fetchone()
+                expected = dict(raw) if raw else None
+            except Exception:
+                expected = None
+            try:
+                if not expected:
+                    raise OSError("row missing")
+                if Path(str(expected.get("dir") or "")).resolve() != root:
+                    raise OSError("row/dir mismatch")
+                rp = fp.resolve()
+                rp.relative_to(root)          # 链接越界不核验
+                if not rp.is_file():
+                    raise OSError("missing")
+                st0 = rp.stat()
+                tok0 = file_change_token(rp)
+            except OSError:
+                skipped += 1
+                continue
+            old_tok = str(expected.get("change_token") or "")
+            # 列表在旧索引缺令牌时不读当前令牌, 这里的 attempted 也按空令牌记,
+            # 否则同一文件会在每次进入时被重新排队核验。
+            stamp = (int(st0.st_size), int(st0.st_mtime_ns),
+                     str(tok0 or "") if old_tok else "")
+            key = _wall_identity_key(root, name)
+            if not tok0:
+                failed += 1
+                with _WALL_IDENTITY_LOCK:
+                    _WALL_IDENTITY_ATTEMPTED[key] = stamp
+                continue
+            old_md5 = str(expected.get("md5") or "").strip().lower()
+            try:
+                md5 = file_md5(rp) or ""
+                hash_bytes += int(st0.st_size)
+                hashed_count += 1
+            except Exception:
+                md5 = ""
+            st1 = None
+            try:
+                st1 = rp.stat()
+                tok1 = file_change_token(rp)
+            except OSError:
+                tok1 = ""
+            stable = bool(tok1 and tok1 == tok0 and st1 is not None
+                          and int(st1.st_size) == int(st0.st_size)
+                          and int(st1.st_mtime_ns) == int(st0.st_mtime_ns))
+            if not (md5 and stable):
+                failed += 1
+                with _WALL_IDENTITY_LOCK:
+                    _WALL_IDENTITY_ATTEMPTED[key] = stamp
+                continue
+            if not old_md5:
+                failed += 1
+                with _WALL_IDENTITY_LOCK:
+                    _WALL_IDENTITY_ATTEMPTED[key] = stamp
+                continue
+            if md5 != old_md5:
+                changed += 1            # 内容已变: 保留旧归属/历史, 等完整扫描重新判定
+                with _WALL_IDENTITY_LOCK:
+                    _WALL_IDENTITY_ATTEMPTED[key] = stamp
+                continue
+            # 准备写入前最后一次复核: 路径边界 + 拒绝写句柄上的令牌仍与判级时一致。
+            # 只读令牌不读内容, 不在锁内做全文件哈希。
+            try:
+                rp2 = fp.resolve()
+                rp2.relative_to(root)
+                chk = _content_check(rp2, token=tok0)
+                release_ok = chk.get("status") == "ok"
+            except Exception:
+                release_ok = False
+            if not release_ok:
+                skipped += 1            # 准备后再变/被占用: 丢弃旧结果, 后续任务可重试
+                with _WALL_IDENTITY_LOCK:
+                    _WALL_IDENTITY_ATTEMPTED[key] = stamp
+                continue
+            writes.append((
+                str(root), st0.st_mtime, int(st0.st_size), md5, tok0, name,
+                str(expected.get("dir") or ""), expected.get("mtime"),
+                int(expected.get("size") or 0),
+                str(expected.get("md5") or "").strip().lower(), old_tok))
+            with _WALL_IDENTITY_LOCK:
+                _WALL_IDENTITY_ATTEMPTED[key] = stamp
+        if writes:
+            # 提交阶段: 小批打开「拒绝写共享」句柄并保持到事务提交结束, 关闭
+            # 「检查后、提交前」被原地改写的时序窗口。完整哈希仍在段外。
+            try:
+                cur_dir = candidates_dir()
+                cfg_ok = cur_dir is not None and Path(cur_dir).resolve() == root
+            except Exception:
+                cfg_ok = False
+            pending_writes = writes
+            for start in range(0, len(pending_writes), 16):
+                batch = pending_writes[start:start + 16]
+                stable = []
+                with ExitStack() as stack:
+                    for w in batch:
+                        name, tok = w[5], w[4]
+                        ok = bool(cfg_ok)
+                        if ok:
+                            try:
+                                rp = (root / name).resolve()
+                                rp.relative_to(root)
+                                guard = _content_guard(rp, token=tok)
+                                info = stack.enter_context(guard)
+                                ok = info.get("status") == "ok"
+                            except Exception:
+                                ok = False
+                        if ok:
+                            stable.append((w, guard))
+                        else:
+                            late += 1
+                            with _WALL_IDENTITY_LOCK:
+                                _WALL_IDENTITY_ATTEMPTED.pop(
+                                    _wall_identity_key(root, name), None)
+                    # 句柄已持有: 提交前用同一句柄再读一次令牌, 句柄保持到事务结束。
+                    final = []
+                    for w, guard in stable:
+                        name, tok = w[5], w[4]
+                        if guard.current_token() == tok:
+                            final.append(w)
+                        else:
+                            late += 1
+                            with _WALL_IDENTITY_LOCK:
+                                _WALL_IDENTITY_ATTEMPTED.pop(
+                                    _wall_identity_key(root, name), None)
+                    if final:
+                        try:
+                            with _db() as db:
+                                ok_rows = db.update_wallpaper_file_identities(final)
+                            upgraded += ok_rows
+                            stale += len(final) - ok_rows   # 行已被其它事务更新/删除
+                        except Exception:
+                            # 整批事务失败 = 没有任何令牌落库: 撤销尝试记录,
+                            # 让后续正常列表访问按既有合并逻辑重新排队 (无需重启)。
+                            failed += len(final)
+                            with _WALL_IDENTITY_LOCK:
+                                for w in final:
+                                    _WALL_IDENTITY_ATTEMPTED.pop(
+                                        _wall_identity_key(root, w[5]), None)
+                # ExitStack 在这里关闭本批句柄: 提交已结束, 不长时间占用
+        owned = sum(1 for r in rows.values() if str(r.get("artwork_id") or ""))
+        result = {"mode": "identity", "total": len(rows), "owned": owned,
+                  "orphan": len(rows) - owned, "dupes": 0,
+                  "checked": len(names), "upgraded": upgraded,
+                  "changed": changed, "failed": failed, "skipped": skipped,
+                  "stale": stale, "late": late,
+                  "hashed": hashed_count, "hash_bytes": hash_bytes,
+                  "seconds": round(time.time() - t0, 3)}
+        with _WALL_FILES_LOCK:
+            _WALL_FILES.update({"status": "done", "at": time.time(),
+                                "mode": "", "current": "", "result": result})
+    except Exception as e:
+        # 任务级失败同样撤销本批尝试记录, 后续正常进入可重新核验。
+        with _WALL_IDENTITY_LOCK:
+            for name in names:
+                _WALL_IDENTITY_ATTEMPTED.pop(_wall_identity_key(root, name), None)
+        with _WALL_FILES_LOCK:
+            # 保留 mode=identity: 前端据此不自动重载, 避免故障时与核验任务快速循环。
+            _WALL_FILES.update({"status": "error", "mode": "identity",
+                                "error": f"{type(e).__name__}: {e}",
+                                "current": ""})
+
+
+def _wall_start_identity_upgrade(wall_dir: Path, candidates: "list[dict]") -> bool:
+    """按「目录合并、切页不重复」启动旧索引身份升级; 返回是否已有/已启动任务。"""
+    root = Path(wall_dir).resolve()
+    todo = []
+    with _WALL_IDENTITY_LOCK:
+        for c in candidates:
+            key = _wall_identity_key(root, str(c.get("name") or ""))
+            stamp = (int(c.get("size") or 0), int(c.get("mtime_ns") or 0),
+                     str(c.get("token") or ""))
+            if _WALL_IDENTITY_ATTEMPTED.get(key) == stamp:
+                continue
+            todo.append(str(c.get("name") or ""))
+    if not todo:
+        return False
+    with _WALL_FILES_LOCK:
+        if _WALL_FILES.get("status") == "scanning":
+            # 用户的全量归属扫描优先占用进度控件; 等它结束后下次进入再补身份。
+            return str(_WALL_FILES.get("mode") or "") == "identity"
+        _WALL_FILES.update({"status": "scanning", "stage": "verify", "mode": "identity",
+                            "done": 0, "total": len(todo), "current": "",
+                            "error": "", "result": None})
+    _job = threading.Timer(2.5, _wall_identity_upgrade_task, args=(root, todo))
+    _job.daemon = True
+    _job.start()
+    return True
 
 # 壁纸库虚拟条目一次性补登记 (按 DB 路径记, 每个进程只自动跑一次; 方法本身可重跑)
 _WALL_LIB_BACKFILL_DONE: set[str] = set()
+_WALL_LIB_BACKFILL_RUNNING: set[str] = set()
 _WALL_LIB_BACKFILL_LOCK = threading.Lock()
+
+
+def _wall_lib_backfill_running() -> bool:
+    """后台补登记是否仍在排队/执行; 前端据此在完成后自动合并当前列表。"""
+    with _WALL_LIB_BACKFILL_LOCK:
+        return bool(_WALL_LIB_BACKFILL_RUNNING)
 
 # ── 🖼 壁纸库生成 ──
 # 从图库挑够格的页复制进壁纸夹 (core/wallpaper_lib.py)。上千行判定 + 几百 MB 的复制,
@@ -2947,16 +3242,19 @@ def _wall_artwork_meta(conn, artwork_ids) -> "dict[str, dict]":
         chunk = ids[i:i + 400]
         ph = ",".join("?" * len(chunk))
         for r in conn.execute(
-                f"SELECT a.artwork_id, a.title, a.author_id, "
+                f"SELECT a.artwork_id, a.title, a.author_id, a.is_r18, "
                 f"       COALESCE(au.name, a.author_id, '') AS author_name, "
-                f"       CASE WHEN a.trashed_at IS NULL THEN 1 ELSE 0 END AS valid "
+                f"       CASE WHEN a.trashed_at IS NULL THEN 1 ELSE 0 END AS valid, "
+                f"       CASE WHEN a.deleted_at IS NULL THEN 1 ELSE 0 END AS not_deleted "
                 f"  FROM artworks a LEFT JOIN authors au ON au.author_id=a.author_id "
                 f" WHERE a.artwork_id IN ({ph})", chunk):
             out[str(r["artwork_id"])] = {
                 "title": str(r["title"] or ""),
                 "author_id": str(r["author_id"] or ""),
                 "author_name": str(r["author_name"] or ""),
+                "r18": (None if r["is_r18"] is None else int(r["is_r18"])),
                 "valid": bool(r["valid"]),
+                "not_deleted": bool(r["not_deleted"]),
                 "tags": [],
             }
         for r in conn.execute(
@@ -3655,12 +3953,19 @@ def _wall_existing_payload(items: "list[dict]") -> "list[dict]":
         return []
     aids = sorted({str(x.get("artwork_id") or "") for x in items} - {""})
     ratings = {}
-    if aids:
-        with _db() as db:
+    md5_by_path = {}
+    for item in items:
+        try:
+            md5_by_path[str(item.get("path") or "")] = md5_cached(Path(item["path"]))
+        except Exception:
+            md5_by_path[str(item.get("path") or "")] = ""
+    with _db() as db:
+        if aids:
             rows = db.conn.execute(
                 "SELECT artwork_id, is_r18 FROM artworks WHERE artwork_id IN ("
                 + ",".join("?" for _ in aids) + ")", aids).fetchall()
             ratings = {str(r["artwork_id"]): r["is_r18"] for r in rows}
+        md5_map = md5_rating_map(db.conn, md5_by_path.values())
     current = _wallpaper_file()
     try:
         current = Path(current).resolve() if current else None
@@ -3670,9 +3975,13 @@ def _wall_existing_payload(items: "list[dict]") -> "list[dict]":
     for item in items:
         f = Path(item["path"])
         url = "/api/local-img?p=" + quote(item["name"], safe="") + "&root=wall&v=" + _img_v(f)
-        rating = ratings.get(str(item.get("artwork_id") or ""))
+        md5 = md5_by_path.get(str(item.get("path") or "")) or ""
+        rating = ratings.get(str(item.get("artwork_id") or ""), None)
+        # 候选同样按来源(字节命中的所有页) + 目标作品分级合成, 任一受限都遮挡。
+        combined = list(md5_map.get(md5, [])) if md5 else []
+        combined.append(None if rating is None else int(rating))
         out.append({**item, "current": bool(current and f.resolve() == current),
-                    "is_r18": int(rating) if rating is not None else None,
+                    "is_r18": combine_ratings(combined),
                     "thumb": url + "&thumb=1", "url": url})
     return out
 
@@ -7276,7 +7585,8 @@ def _valid_thumb_names(fresh: bool = False):
                 bad = True
                 break
             valid.add(hashlib.md5(
-                f"{root_key}|{rel}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest() + ".jpg")
+                f"{root_key}|{rel}|{st.st_mtime_ns}|{st.st_size}|"
+                f"{file_change_token(p)}".encode()).hexdigest() + ".jpg")
             valid.add(f"stable_{hashlib.md5(f'stable|{root_key}|{rel}'.encode()).hexdigest()}.jpg")
         if bad:
             skipped.append(root_key)
@@ -10956,6 +11266,51 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                          res.get("artworks", 0))
         return jsonify({"status": "ok", **res})
 
+    def _probe_author_status(sess, aid: str):
+        """复用的存续查询: 返回 (alive/gone, 现用名或 None)。"""
+        from core.search_client import http_fetch_user_name
+        nm = http_fetch_user_name(sess, aid)
+        return ("alive" if nm else "gone"), nm
+
+    @app.route("/api/library/author-status-targets")
+    def api_library_author_status_targets():
+        """全库作者存续刷新范围: 含当前筛选外作者, 本地作者标记为跳过。"""
+        with _db() as db:
+            rows = db.conn.execute(
+                "SELECT author_id, name FROM authors ORDER BY author_id").fetchall()
+        items = [{"author_id": str(r["author_id"]), "name": str(r["name"] or ""),
+                  "pixiv": str(r["author_id"]).isdigit()} for r in rows]
+        return jsonify({"ok": True, "items": items, "total": len(items),
+                        "pixiv_total": sum(1 for x in items if x["pixiv"]),
+                        "skipped_local": sum(1 for x in items if not x["pixiv"])})
+
+    @app.route("/api/library/author-status-refresh", methods=["POST"])
+    def api_library_author_status_refresh():
+        """只刷新存续状态: 不改名、不移动文件夹、不改关注状态。"""
+        data = request.get_json(silent=True) or {}
+        aid = str(data.get("author_id") or "").strip()
+        if not aid:
+            return jsonify({"status": "error", "error": "缺少 author_id"}), 400
+        if not aid.isdigit():
+            return jsonify({"status": "skipped", "author_id": aid,
+                            "reason": "本地作者没有 Pixiv 账号可核对"}), 200
+        with _db() as db:
+            if db.get_author(aid) is None:
+                return jsonify({"status": "error", "error": "作者不存在"}), 404
+            sess = _pixiv_http_session()
+            if sess is None:
+                return jsonify({"status": "error",
+                                "error": "没有可用的登录凭据，无法联网核对"}), 400
+            try:
+                st, _nm = _probe_author_status(sess, aid)
+            except Exception as e:
+                return jsonify({"status": "error",
+                                "error": f"联网核对失败：{str(e).splitlines()[0]}"}), 502
+            db.set_author_status(aid, st)
+        audit_log.record("update", "刷新作者存续状态",
+                         f"作者 {aid}：" + ("活跃中" if st == "alive" else "已注销"), 1)
+        return jsonify({"status": "ok", "author_id": aid, "author_status": st})
+
     @app.route("/api/library/author-refresh", methods=["POST"])
     def api_library_author_refresh():
         """轻量刷新**单个作者** (定向刷新): 联网核对现用名 + 存续状态。
@@ -10981,10 +11336,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 return jsonify({"status": "error",
                                 "error": "没有可用的登录凭据，无法联网核对"
                                          "（到「设置」页登录 Pixiv 后再试）"}), 400
-            from core.search_client import http_fetch_user_name
             old_name = str(a.get("name") or "")
             try:
-                nm = http_fetch_user_name(sess, aid)
+                st, nm = _probe_author_status(sess, aid)
             except Exception as e:
                 return jsonify({"status": "error",
                                 "error": f"联网核对失败：{str(e).splitlines()[0]}"}), 502
@@ -11648,6 +12002,8 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             # 「AI 作品」筛选  '2' 只看 AI / '0' 只看非 AI / 空 = 全部
             ai=args.get("ai", ""),
             author_id=args.get("author_id", "") or None,
+            author_ids=[x.strip() for x in (args.get("author_ids", "") or "").split(",")
+                        if x.strip()] or None,
             tag=args.get("tag", "") or None,
             tag_category=args.get("tag_category", "") or None,
             missing=args.get("missing", "") == "1",
@@ -11809,6 +12165,212 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             }), 503
         return jsonify(_reconcile_to_json(rep))
 
+    # ── 安全模式发图守卫 (壁纸/回收站) ─────────────────────────────────────
+    # 分级必须和实际发出的像素是同一文件版本: 用「拒绝写共享」的句柄读实际字节,
+    # 用这批字节判级并原样发出; 正在写入、内容已换或拿不到稳定对象时只发占位。
+    _WALL_MEDIA_RATING_CACHE: "dict[str, object]" = {}
+
+    def _media_mask_response() -> Response:
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640">'
+               '<rect width="100%" height="100%" fill="#2a2d34"/>'
+               '<text x="240" y="300" font-family="sans-serif" font-size="58"'
+               ' fill="#d9a441" text-anchor="middle">R18</text>'
+               '<text x="240" y="360" font-family="sans-serif" font-size="28"'
+               ' fill="#9fa6b2" text-anchor="middle">安全模式已打码</text></svg>')
+        resp = Response(svg, mimetype="image/svg+xml")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def _media_release_ok(fp: Path, token: str) -> bool:
+        """令牌未变且能拿到拒绝写句柄 → 内容仍是判级时那一版。"""
+        if not token:
+            return False
+        return _content_check(fp, token=str(token)).get("status") == "ok"
+
+    def _wall_index_row(fp: Path):
+        try:
+            with _db() as db:
+                rows = db.conn.execute(
+                    "SELECT artwork_id, source_artwork_id, md5, change_token, dir "
+                    "FROM wallpaper_files WHERE file_name=?", (fp.name,)).fetchall()
+        except Exception:
+            return None
+        for r in rows:
+            try:
+                if Path(r["dir"] or "").resolve() == fp.parent:
+                    return r
+            except OSError:
+                continue
+        return None
+
+    def _wall_media_rating(fp: Path, md5: str):
+        """按**实际字节** md5 判级: 字节命中 + 索引来源 + 当前归属, 任一受限即遮挡。"""
+        try:
+            with _db() as db:
+                hits = md5_rating_map(db.conn, [md5]).get(md5, []) if md5 else []
+                row = _wall_index_row(fp)
+                src_aid = owner_aid = ""
+                if row is not None and str(row["md5"] or "").strip().lower() == md5:
+                    src_aid = str(row["source_artwork_id"] or "")
+                    owner_aid = str(row["artwork_id"] or "")
+                ids = [x for x in (src_aid, owner_aid) if x]
+                meta = _wall_artwork_meta(db.conn, ids) if ids else {}
+        except Exception:
+            return None
+        ratings = list(hits)
+        if src_aid:
+            sm = meta.get(src_aid) or {}
+            ratings.append(None if (not sm.get("not_deleted") or sm.get("r18") is None)
+                          else int(sm["r18"]))
+        elif not hits:
+            ratings.append(None)          # 没有真实来源也没有字节命中 → 未知
+        if owner_aid:
+            om = meta.get(owner_aid) or {}
+            if om.get("r18") == 1:
+                ratings.append(1)
+            elif src_aid and om.get("not_deleted") and om.get("r18") is not None:
+                ratings.append(int(om["r18"]))
+        return combine_ratings(ratings)
+
+    def _trash_media_rating(fp: Path, md5: str):
+        """回收站文件按实际字节 md5 + 记录里的真实来源/当前归属判级。"""
+        try:
+            root = _trash_root().resolve()
+            rel = fp.resolve().relative_to(root).as_posix()
+            with _db() as db:
+                row = db.conn.execute(
+                    "SELECT metadata_json FROM wallpaper_trash WHERE trash_rel=?",
+                    (rel,)).fetchone()
+                hits = md5_rating_map(db.conn, [md5]).get(md5, []) if md5 else []
+                if row is None:
+                    return None
+                meta = json.loads(row["metadata_json"] or "{}")
+                src_aid = str(meta.get("source_artwork_id") or "")
+                owner_aid = str(meta.get("artwork_id") or "")
+                kind = str(meta.get("match_kind") or "")
+                ids = [x for x in (src_aid, owner_aid) if x]
+                arts = _wall_artwork_meta(db.conn, ids) if ids else {}
+        except Exception:
+            return None
+        ratings = list(hits)
+        if src_aid:
+            s = arts.get(src_aid) or {}
+            ratings.append(None if (not s.get("not_deleted") or s.get("r18") is None)
+                          else int(s["r18"]))
+        elif kind in ("md5", "name", "visual"):
+            ratings.append(None)
+        if owner_aid:
+            o = arts.get(owner_aid) or {}
+            if o.get("r18") == 1:
+                ratings.append(1)
+            elif kind in ("", "manual") and not src_aid and not hits:
+                ratings.append(None)
+            elif o.get("not_deleted") and o.get("r18") is not None:
+                ratings.append(int(o["r18"]))
+        return combine_ratings(ratings)
+
+    def _library_media_rating(rel: str, md5: str):
+        """图库原图（壁纸库引用/当前桌面直接来自图库）按实际字节判级。
+
+        以页登记路径与内容一致为可信身份; 路径登记对不上时只有独立字节命中能确认。"""
+        try:
+            with _db() as db:
+                hits = md5_rating_map(db.conn, [md5]).get(md5, []) if md5 else []
+                regs = page_rows_by_rel(db.conn, [rel]).get(
+                    str(rel).replace("\\", "/").strip("/").lower()) or []
+                usable = [x for x in regs if x.get("reliable")]
+                conflict = len(usable) > 1
+                has_r18 = any(x.get("rating") == 1 for x in usable)
+                matched = bool(usable) and not conflict and all(
+                    x.get("md5") and x.get("md5") == md5 for x in usable)
+        except Exception:
+            return None
+        if conflict:
+            return None
+        if has_r18:
+            return 1
+        ratings = list(hits)
+        if matched:
+            ratings.extend(x["rating"] for x in usable)
+        elif usable and not hits:
+            return None
+        if not usable and not hits:
+            return None
+        return combine_ratings(ratings)
+
+    def _media_bytes_response(fp: Path, data: bytes) -> Response:
+        suffix = fp.suffix.lower()
+        if suffix in {".bmp", ".tif", ".tiff"}:
+            try:
+                from io import BytesIO
+                from PIL import Image, ImageOps
+                buf = BytesIO()
+                with Image.open(BytesIO(data)) as image:
+                    ImageOps.exif_transpose(image).convert("RGB").save(
+                        buf, "JPEG", quality=95)
+                return Response(buf.getvalue(), mimetype="image/jpeg")
+            except Exception:
+                return _media_mask_response()
+        mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                ".webp": "image/webp", ".gif": "image/gif"}.get(
+                    suffix, "application/octet-stream")
+        return Response(data, mimetype=mime)
+
+    def _safe_media_response(f: Path, root_key: str, p: str, thumb_req: bool):
+        """安全模式发图: 判级与发出的字节绑定同一文件版本。"""
+        if root_key == "img":
+            try:
+                img_root = Path(paths.user_data(
+                    _config["paths"]["img_subdir"])).resolve()
+                rel = f.resolve().relative_to(img_root).as_posix()
+            except Exception:
+                return _media_mask_response()
+            snap = _content_check(f, need_data=True)
+            if snap.get("status") != "ok" or not snap.get("md5"):
+                return _media_mask_response()
+            if _library_media_rating(rel, str(snap["md5"])) != 0:
+                return _media_mask_response()
+            data = snap.get("data") or b""
+            if thumb_req:
+                out = _render_thumb_bytes(data)
+                if out is None:
+                    return _media_mask_response()
+                return Response(out, mimetype="image/jpeg")
+            return _media_bytes_response(f, data)
+        if root_key == "wall":
+            row = _wall_index_row(f)
+            tok = str(row["change_token"] or "") if row is not None else ""
+            if row is not None and tok and str(row["md5"] or "").strip():
+                probe = _content_check(f, token=tok)
+                if probe.get("status") != "ok":
+                    return _media_mask_response()
+                rating = _wall_media_rating(
+                    f, str(row["md5"]).strip().lower())
+                if rating != 0:
+                    return _media_mask_response()
+                if thumb_req:
+                    tc = _thumb_cache_path(f, root_key, p, token=tok)
+                    if tc is not None and tc.is_file():
+                        try:
+                            return Response(tc.read_bytes(), mimetype="image/jpeg")
+                        except OSError:
+                            pass
+        snap = _content_check(f, need_data=True)
+        if snap.get("status") != "ok" or not snap.get("md5"):
+            return _media_mask_response()
+        md5 = str(snap["md5"])
+        rating = (_wall_media_rating(f, md5) if root_key == "wall"
+                  else _trash_media_rating(f, md5))
+        if rating != 0:
+            return _media_mask_response()
+        data = snap.get("data") or b""
+        if thumb_req:
+            out = _render_thumb_bytes(data)
+            if out is None:
+                return _media_mask_response()
+            return Response(out, mimetype="image/jpeg")
+        return _media_bytes_response(f, data)
+
     @app.route("/api/local-img")
     def api_local_img() -> "Response | tuple[str, int]":
         """本地图片直读代理 (图库缩略图本地优先)。p 为相对 data/img 的路径, 含路径穿越防护。
@@ -11840,7 +12402,15 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         if f != root_abs and root_abs not in f.parents:  # 防路径穿越
             return "", 403
         thumb_req = request.args.get("thumb", "") == "1"
+        # 壁纸相关发图统一门禁: 墙/回收站本身, 或壁纸系统专用的 wp=1 标记
+        # (图库原图、候选页、当前桌面直接来自图库时都带这个标记)。
+        guarded = _safemode_on() and (
+            request.args.get("wp") == "1" or root_key in ("wall", "trash"))
         if not f.is_file():
+            # 安全模式优先: 源文件缺失时任何历史缓存都不能直接发图 (无法证明分级),
+            # 直接给无图片响应 (404), 与「文件不存在」的既有语义一致。
+            if guarded:
+                return "", 404
             # 源文件缺失: 若生成过「稳定缩略图」则回退返回 (用户能认出删掉的是哪张图)
             if thumb_req:
                 st = _stable_thumb_path(root_key, p)
@@ -11851,6 +12421,10 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         # 限缩略图常见图片类型
         if f.suffix.lower() not in _THUMB_EXTS:
             return "", 403
+        # 安全模式: 壁纸相关图片必须按「本次实际读到的字节」判级再发, 旧地址、
+        # 已换内容或正在写入时只回占位, 不能把新像素借旧普通分级放出去。
+        if guarded:
+            return _safe_media_response(f, root_key, p, thumb_req)
         if thumb_req:
             tc = _get_thumb(f, root_key, p)
             if tc is not None:
@@ -11888,6 +12462,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 img_url_fn=_local_img_url,
                 orb_fn=_wall_orb_candidates,
             )
+            if info.get("active") and info.get("is_r18") == 0 and _safemode_on():
+                _f = info.get("file") or {}
+                _fp = str(_f.get("path") or "")
+                if not (_fp and _media_release_ok(
+                        Path(_fp), str(_f.get("change_token") or ""))):
+                    info["is_r18"] = None
             from core.ai_text import texts_for
             info["ai"] = texts_for(info)
             return info
@@ -11937,6 +12517,14 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             img_url_fn=_local_img_url,
             orb_fn=_wall_orb_candidates,      # 复用本文件的整库检索器单例, 不加载两份
         )
+        # 安全模式放行前复核: 判级用的令牌必须仍是当前文件的令牌, 且能拿到
+        # 「拒绝写共享」句柄 (没有正在写入的句柄)。否则这张仍按未知遮挡。
+        if info.get("active") and info.get("is_r18") == 0 and _safemode_on():
+            _f = info.get("file") or {}
+            _fp = str(_f.get("path") or "")
+            if not (_fp and _media_release_ok(Path(_fp),
+                                              str(_f.get("change_token") or ""))):
+                info["is_r18"] = None
         # ✨ 壁纸文案  附上「标题 + 氛围句」。**只读缓存, 从不在这里发请求** ——
         # 生成是设置页那颗「上传当前壁纸」按钮手动触发的 (换壁纸不自动调接口)。
         # 小控件 8 秒轮询一次, 靠 info_key 里的 ai_sig 发现「文案到了」再重画卡片。
@@ -12935,7 +13523,8 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         """首次打开壁纸库时, 把 wallpaper_usage 里的原图引用补登记成虚拟条目。
 
         每个进程按 DB 路径只自动跑一次; backfill 方法本身幂等, 可再次手动执行。
-        """
+        已有条目的库不再同步等待补登记 (旧库首次进入会因此慢数秒), 改为后台补齐;
+        空库仍同步执行, 保证第一次打开就能看到历史原图引用。"""
         try:
             img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
             wall_dir = candidates_dir()
@@ -12944,9 +13533,35 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 with _WALL_LIB_BACKFILL_LOCK:
                     if key in _WALL_LIB_BACKFILL_DONE:
                         return
+                has_rows = bool(db.conn.execute(
+                    "SELECT 1 FROM wallpaper_library_entries LIMIT 1").fetchone())
+                if not has_rows:
                     db.backfill_library_wallpaper_entries(
                         img_root=img_root, wall_dir=wall_dir)
-                    _WALL_LIB_BACKFILL_DONE.add(key)
+                    with _WALL_LIB_BACKFILL_LOCK:
+                        _WALL_LIB_BACKFILL_DONE.add(key)
+                    return
+            with _WALL_LIB_BACKFILL_LOCK:
+                if key in _WALL_LIB_BACKFILL_RUNNING:
+                    return
+                _WALL_LIB_BACKFILL_RUNNING.add(key)
+
+            def _task():
+                try:
+                    with _db() as db2:
+                        db2.backfill_library_wallpaper_entries(
+                            img_root=img_root, wall_dir=wall_dir)
+                    with _WALL_LIB_BACKFILL_LOCK:
+                        _WALL_LIB_BACKFILL_DONE.add(key)
+                except Exception:
+                    pass
+                finally:
+                    with _WALL_LIB_BACKFILL_LOCK:
+                        _WALL_LIB_BACKFILL_RUNNING.discard(key)
+
+            _bf = threading.Timer(10.0, _task)
+            _bf.daemon = True
+            _bf.start()
         except Exception:
             pass
 
@@ -12960,13 +13575,18 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         except Exception:
             pass
 
-    def _wall_library_items(wall_dir: "Path | None") -> "tuple[list, int, list]":
+    def _wall_library_items(wall_dir: "Path | None",
+                            timing: "dict | None" = None) -> "tuple[list, int, list]":
         """壁纸库里的「图库原图」虚拟条目。
 
         返回 (可浏览条目, 登记总数, 全部条目)。条目身份来自持久化虚拟表；
         文件缺失或不在图库根内时仍保留记录并标记状态，但不进可浏览列表。
         """
+        _t0 = time.perf_counter()
         _ensure_wall_lib_backfill()
+        # 安全模式明确关闭时, 列表不做全库内容复核 (逐条 MD5 + 分级映射会阻塞首屏);
+        # 真实发图仍由 /api/local-img 等受保护入口核验。开启/未知时保持原完整复核。
+        safe_on = _safemode_on()
         try:
             img_root = Path(paths.user_data(_config["paths"]["img_subdir"])).resolve()
         except Exception:
@@ -12983,6 +13603,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                           for r in db.conn.execute("SELECT id,name FROM wallpaper_groups")}
         except Exception:
             return [], 0, []
+        if timing is not None:
+            timing["db_ms"] = round((time.perf_counter() - _t0) * 1000, 1)
+            timing["entries"] = len(entries)
         cur_path = None
         try:
             cur = _wallpaper_file()
@@ -12991,6 +13614,26 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         except Exception:
             cur_path = None
         browsable, all_items = [], []
+        # 目录解析缓存: 同一父目录只解析一次, 复用「已验证祖先」判断根边界,
+        # 避免 791 条原图逐条 resolve 拖慢首屏。
+        _dir_cache: dict[str, "Path | None"] = {}
+
+        def _dir_inside(d: Path):
+            key = str(d)
+            if key in _dir_cache:
+                return _dir_cache[key]
+            try:
+                rd = d.resolve()
+                rd.relative_to(img_root)
+            except (OSError, ValueError):
+                rd = None
+            _dir_cache[key] = rd
+            return rd
+
+        def _path_key(p: Path) -> str:
+            return os.path.normcase(os.path.abspath(str(p)))
+
+        _t_path = time.perf_counter()
         for e in entries:
             eid = f"lib:{int(e['id'])}"
             src_aid = str(e.get("source_artwork_id") or "")
@@ -13003,22 +13646,72 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             if owner_pn is None and owner_aid and owner_aid == src_aid:
                 owner_pn = src_pn
             raw = str(e.get("source_path") or "")
-            fp, st, exists = None, None, False
-            if raw:
+            rel_hint = str(e.get("source_rel") or "").replace("\\", "/").strip("/")
+            raw_p = Path(raw) if raw else None
+            fp, st, outside = None, None, False
+            raw_inside = False
+            if raw_p is not None:
                 try:
-                    fp = Path(raw).resolve()
-                    exists = fp.is_file()
-                    if exists:
-                        st = fp.stat()
+                    Path(os.path.abspath(str(raw_p))).relative_to(img_root)
+                    raw_inside = True
+                except ValueError:
+                    raw_inside = False
+            # source_rel 只用于快速定位当前登记文件: 必须与登记的绝对路径指向同一
+            # 文件, 且实际解析结果仍在图库根内。根内恰好同名的新文件不能当成源。
+            if raw_p is not None and rel_hint and raw_inside:
+                cand = img_root / rel_hint
+                if _path_key(cand) == _path_key(raw_p):
+                    # 常见情况: source_rel 与登记路径是同一个写法。父目录已验证在根内、
+                    # 文件本身不是链接时直接采用, 不做逐条完整 resolve。
+                    pdir = _dir_inside(cand.parent)
+                    if pdir is not None:
+                        try:
+                            cst = cand.stat()
+                        except OSError:
+                            cst = None
+                        attrs = getattr(cst, "st_file_attributes", 0) if cst else 0
+                        if (cst is not None and _statmod.S_ISREG(cst.st_mode)
+                                and not (attrs & getattr(
+                                    _statmod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))):
+                            fp, st = pdir / cand.name, cst
+                if fp is None:
+                    # 写法不同或涉及链接: 解析后仍须指向同一登记文件且不越界。
+                    try:
+                        rp = cand.resolve()
+                        rp.relative_to(img_root)      # 子目录链接改指根外 → 越界
+                        cst = cand.stat()
+                        if (_statmod.S_ISREG(cst.st_mode)
+                                and raw_p.resolve() == rp):
+                            fp, st = rp, cst
+                    except (OSError, ValueError):
+                        pass
+            if fp is None and raw_p is not None:
+                try:
+                    rp = raw_p.resolve()
+                    rst = rp.stat()
+                    if _statmod.S_ISREG(rst.st_mode):
+                        st = rst
+                        try:
+                            rp.relative_to(img_root)
+                            fp = rp
+                        except ValueError:
+                            outside = True
+                            fp = rp              # 保留缺失/根外记录, 但不进可浏览列表
                 except OSError:
-                    fp = None
+                    st = None
             rel = ""
-            if fp is not None:
+            if fp is not None and not outside:
                 try:
                     rel = fp.relative_to(img_root).as_posix()
                 except ValueError:
                     rel = ""
-            status = "ok" if (exists and rel) else ("missing" if not exists else "outside")
+                    outside = True
+            exists = fp is not None
+            # 同一路径只取一次版本令牌: 原图与缩略图 URL 共用, 不再各自 stat + 读变更令牌
+            ver = ""
+            if st is not None and fp is not None:
+                ver = f"{st.st_mtime_ns}-{st.st_size}-{file_change_token(fp)}"
+            status = "ok" if rel else ("outside" if outside else "missing")
             m = meta.get(src_aid) or {}
             om = meta.get(owner_aid) or {}
             # 只有未进回收站的作品才算有效当前归属; 已解除/无效时不回退来源标签
@@ -13043,7 +13736,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "entry_kind": "library",
                 "storage": "library",
                 "name": name,
-                "rel": rel if exists else "",
+                "rel": rel,
                 "path": str(fp) if fp is not None else raw,
                 "size": int(st.st_size) if st else 0,
                 "mtime": int(st.st_mtime) if st else 0,
@@ -13086,39 +13779,98 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                                  and fp == cur_path) else 0,
             }
             all_items.append(item)
-            if exists and rel:
-                ver = int(st.st_mtime)
+            if rel:
                 q = quote(rel, safe="")
-                item["url"] = "/api/local-img?p=" + q + "&_img_v=" + str(ver)
-                item["thumb"] = "/api/local-img?p=" + q + "&thumb=1&_img_v=" + str(ver)
+                # wp=1: 壁纸系统的图库原图入口, 安全模式下同样走受保护发图
+                item["url"] = ("/api/local-img?p=" + q + "&_img_v=" + ver
+                               + "&wp=1")
+                item["thumb"] = ("/api/local-img?p=" + q + "&thumb=1&_img_v="
+                                 + ver + "&wp=1")
                 browsable.append(item)
-        # 安全分级只认当前归属: pages.local_path 指向该路径、页未进回收站、
-        # 作品未失效且分级明确。路径身份优先于历史 wallpaper_usage.artwork_id。
+        if timing is not None:
+            timing["path_ms"] = round((time.perf_counter() - _t_path) * 1000, 1)
+            timing["browsable"] = len(browsable)
+        # 安全分级: 文件字节命中的所有图库页 + 本路径登记 + 来源作品 + 当前归属。
+        # 任一 R18 → 遮挡; 任一条未知/冲突 → 保持未知; 只有全部可靠普通才放行。
         def _norm_rel(s) -> str:
             return str(s or "").replace("\\", "/").strip("/").lower()
-        if browsable:
-            owners = {}
-            rels = sorted({_norm_rel(e["rel"]) for e in browsable})
+        _t_md5 = time.perf_counter()
+        if browsable and safe_on:
+            md5_by_rel = {}
+            for e in browsable:
+                try:
+                    md5_by_rel[_norm_rel(e["rel"])] = md5_cached(Path(e["path"]))
+                except Exception:
+                    md5_by_rel[_norm_rel(e["rel"])] = ""
             try:
                 with _db() as db:
-                    for i in range(0, len(rels), 400):
-                        chunk = rels[i:i + 400]
-                        ph = ",".join("?" * len(chunk))
-                        for r in db.conn.execute(
-                                f"SELECT p.local_path, a.is_r18 FROM pages p "
-                                f"  JOIN artworks a ON a.artwork_id = p.artwork_id "
-                                f" WHERE p.trashed_at IS NULL AND a.deleted_at IS NULL "
-                                f"   AND LOWER(REPLACE(p.local_path, char(92), '/'))"
-                                f"       IN ({ph})",
-                                chunk):
-                            owners.setdefault(_norm_rel(r["local_path"]), []).append(r["is_r18"])
+                    md5_map = md5_rating_map(db.conn, md5_by_rel.values())
+                    rel_map = page_rows_by_rel(db.conn, md5_by_rel.keys())
             except Exception:
-                owners = {}
+                md5_map, rel_map = {}, {}
             for e in browsable:
-                regs = owners.get(_norm_rel(e["rel"])) or []
-                # 无有效登记 / 多个页指向同一路径 / 分级未知 → 一律按未知处理
-                e["is_r18"] = (int(regs[0])
-                               if len(regs) == 1 and regs[0] is not None else None)
+                key = _norm_rel(e["rel"])
+                md5 = md5_by_rel.get(key) or ""
+                regs = rel_map.get(key) or []
+                usable = [x for x in regs if x.get("reliable")]
+                conflict = len(usable) > 1       # 多个页指向同一路径 = 归属冲突
+                has_r18 = any(x.get("rating") == 1 for x in usable)
+                # 空 MD5 的旧路径登记只是线索: 必须用当前文件字节与可靠记录对上。
+                matched = bool(usable) and not conflict and all(
+                    x.get("md5") and x["md5"] == md5 for x in usable)
+                md5_hits = list(md5_map.get(md5, [])) if md5 else []
+                ratings = list(md5_hits)
+                if conflict:
+                    ratings = [None]          # 归属冲突: 不让任何单条命中放行
+                elif has_r18:
+                    ratings.append(1)         # 已确认受限来源: 身份未知也遮挡
+                elif usable and not matched:
+                    # 路径登记对不上时, 只有独立的字节命中能确认身份/普通
+                    if not md5_hits:
+                        ratings.append(None)
+                elif matched:
+                    ratings.extend(x["rating"] for x in usable)
+                elif regs and not md5_hits:
+                    ratings.append(None)      # 只有回收站/已失效登记
+                src_aid = str(e.get("source_artwork_id") or "")
+                if src_aid:
+                    sm = meta.get(src_aid) or {}
+                    if matched and sm.get("not_deleted"):
+                        ratings.append(None if sm.get("r18") is None
+                                      else int(sm["r18"]))
+                    elif sm.get("r18") == 1:
+                        ratings.append(1)      # 来源明确受限, 不因路径身份未知放行
+                    elif not md5_hits:
+                        ratings.append(None)  # 来源登记无法用当前文件核实
+                owner_aid = str(e.get("artwork_id") or "")
+                if owner_aid:
+                    om2 = meta.get(owner_aid) or {}
+                    if om2.get("r18") == 1:
+                        ratings.append(1)
+                    elif matched and om2.get("valid") and om2.get("not_deleted"):
+                        ratings.append(None if om2.get("r18") is None
+                                      else int(om2["r18"]))
+                e["is_r18"] = combine_ratings(ratings)
+        elif browsable:
+            # 安全模式关闭: 不做逐条 MD5/路径复核, 只用已加载的作品元数据给显示级分级。
+            # 这只是列表展示与筛选; 实际发图入口在关闭模式下本就不做安全放行判断。
+            for e in browsable:
+                src_aid = str(e.get("source_artwork_id") or "")
+                owner_aid = str(e.get("artwork_id") or "")
+                sm = meta.get(src_aid) or {}
+                om2 = meta.get(owner_aid) or {}
+                ratings = []
+                if sm.get("r18") is not None:
+                    ratings.append(int(sm["r18"]))
+                if om2.get("r18") is not None:
+                    ratings.append(int(om2["r18"]))
+                e["is_r18"] = combine_ratings(ratings) if ratings else None
+        if timing is not None:
+            timing["safe_on"] = bool(safe_on)
+            timing["md5_ms"] = round((time.perf_counter() - _t_md5) * 1000, 1)
+            timing["md5_files"] = len(browsable) if safe_on else 0
+            timing["md5_bytes"] = (sum(int(e.get("size") or 0) for e in browsable)
+                                   if safe_on else 0)
         return browsable, len(entries), all_items
 
     @app.route("/api/wallpaper/files")
@@ -13129,20 +13881,41 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         两者合起来才是「壁纸库」。items 为空 = 还没扫过, 前端提示先点「扫描归属」。
         """
         d = candidates_dir()
+        # 本次请求只读一次安全模式: 关闭时跳过列表级内容复核 (发图入口仍各自核验)
+        safe_on = _safemode_on()
+        _t0 = time.perf_counter()
+        timing_on = str(request.args.get("timing") or "").lower() in ("1", "true", "yes")
+        timings = {} if timing_on else None
+        # 兼容契约 (2026-12-05 尾项):
+        #   默认无参数 = 旧行为: library_items 只含可浏览项, library_entries 含全部引用;
+        #   compact=1 = 新壁纸页精简响应: 只回一份完整 library_items, 不再重复序列化。
+        compact = str(request.args.get("compact") or "").lower() in ("1", "true", "yes")
+        want_legacy = str(request.args.get("library_entries") or "").lower() in ("1", "true", "yes")
         zero = {"total": 0, "bytes": 0, "owned": 0, "orphan": 0,
                 "dupes": 0, "dupe_files": 0, "scanned_at": "", "library_refs": 0,
                 "library_total": 0}
         if d is None:
-            lib_items, lib_total, lib_entries = _wall_library_items(None)
+            lib_items, lib_total, lib_entries = _wall_library_items(
+                None, timings.get("library") if timings is not None else None)
             zero["library_refs"] = lib_total
             zero["library_total"] = lib_total
-            return jsonify({"ok": True, "dir": "", "scanned": False,
-                            "stats": zero, "items": [], "library_items": lib_items,
-                            "library_entries": lib_entries, "groups": []})
+            payload = {"ok": True, "dir": "", "scanned": False,
+                       "stats": zero, "items": [],
+                       "library_items": lib_entries if compact else lib_items,
+                       "identity_pending": 0, "identity_upgrade": False,
+                       "library_backfill": _wall_lib_backfill_running(),
+                       "groups": []}
+            if not compact or want_legacy:
+                payload["library_entries"] = lib_entries
+            if timings is not None:
+                timings["total_ms"] = round((time.perf_counter() - _t0) * 1000, 1)
+                payload["timings"] = timings
+            return jsonify(payload)
         try:
             rows = _wall_list_files(_db)
         except Exception as e:
             return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
+        _t_rows = time.perf_counter()
         cur = _wallpaper_file()
         cur_name = ""
         try:
@@ -13150,17 +13923,24 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 cur_name = cur.name
         except Exception:
             pass
-        # 归属作者与作品标签按去重作品分块查询, 不在每张卡片上逐条 N+1
+        # 归属作者、作品标签与来源分级按去重作品分块查询, 不在每张卡片上逐条 N+1
         artwork_meta = {}
         try:
-            aids = sorted({str(r.get("artwork_id") or "") for r in rows
-                           if str(r.get("artwork_id") or "")})
+            aids = sorted({str(r.get(k) or "") for r in rows
+                           for k in ("artwork_id", "source_artwork_id")
+                           if str(r.get(k) or "")})
             if aids:
                 with _db() as db:
                     artwork_meta = _wall_artwork_meta(db.conn, aids)
         except Exception:
             artwork_meta = {}
-        items = []
+        # 先核文件身份: 索引的 mtime/size 与当前文件不一致 = 同名替换/内容已变,
+        # 索引里的来源、归属和 md5 都不能再作为放行依据。
+        # 2026-12-06: 这里**不再同步全文哈希**。旧索引缺令牌时标记 identity_pending,
+        # 由后台身份升级任务核对并补令牌; 首屏请求永远不会读完整图片。
+        file_rows = []
+        pending_identity = []
+        token_missing = token_stale = 0
         for r in rows:
             name = str(r.get("file_name") or "")
             fp = d / name
@@ -13170,11 +13950,94 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 st = fp.stat()
             except OSError:
                 continue
+            cur_token = ""
+            ident_ok = False
+            old_token = str(r.get("change_token") or "")
+            if old_token:
+                cur_token = file_change_token(fp)
+                ident_ok = (bool(cur_token) and cur_token == old_token
+                            and int(r.get("size") or 0) == int(st.st_size)
+                            and abs(float(r.get("mtime") or 0) - st.st_mtime) < 1.0)
+            # 旧索引缺令牌: 不再为判断身份而读令牌/整文件, 直接交给后台升级
+            if not ident_ok:
+                if old_token:
+                    token_stale += 1
+                else:
+                    token_missing += 1
+                pending_identity.append({
+                    "name": name, "size": int(st.st_size),
+                    "mtime_ns": int(st.st_mtime_ns), "token": str(cur_token or ""),
+                })
+            md5 = str(r.get("md5") or "").strip().lower()   # 未核验时只是线索, 不作为放行依据
+            file_rows.append((r, name, fp, st, ident_ok, md5, cur_token,
+                              f"{st.st_mtime_ns}-{st.st_size}-{cur_token}",
+                              not ident_ok))
+        _t_identity = time.perf_counter()
+        if timings is not None:
+            timings["rows_ms"] = round((_t_rows - _t0) * 1000, 1)
+            timings["identity_ms"] = round((_t_identity - _t_rows) * 1000, 1)
+            timings["token_missing"] = token_missing
+            timings["token_stale"] = token_stale
+            timings["hashed"] = 0
+            timings["hash_bytes"] = 0
+        upgrade_started = False
+        if pending_identity:
+            upgrade_started = _wall_start_identity_upgrade(d, pending_identity)
+        with _WALL_FILES_LOCK:
+            upgrade_running = (_WALL_FILES.get("status") == "scanning"
+                               and _WALL_FILES.get("mode") == "identity")
+        md5_map = {}
+        try:
+            with _db() as db:
+                md5_map = md5_rating_map(db.conn, [x[5] for x in file_rows])
+        except Exception:
+            md5_map = {}
+        _t_rating = time.perf_counter()
+        if timings is not None:
+            timings["rating_db_ms"] = round((_t_rating - _t_identity) * 1000, 1)
+        items = []
+        for r, name, fp, st, ident_ok, md5, cur_token, ver, needs_verify in file_rows:
             kind = str(r.get("match_kind") or "")
-            r18 = r.get("is_r18")
             aid = str(r.get("artwork_id") or "")
             wm = artwork_meta.get(aid) or {}
             owner_ok = bool(aid and wm.get("valid"))
+            # 来源(文件字节命中的所有页) + 索引来源作品 + 当前归属, 任一受限都不放行。
+            md5_hits = list(md5_map.get(md5, [])) if md5 else []
+            ratings = list(md5_hits)
+            src_aid = str(r.get("source_artwork_id") or "") if ident_ok else ""
+            if src_aid:
+                sm = artwork_meta.get(src_aid) or {}
+                ratings.append(None if (not sm.get("not_deleted")
+                                        or sm.get("r18") is None)
+                              else int(sm["r18"]))
+            elif ident_ok and kind in ("md5", "name", "visual"):
+                ratings.append(None)       # 旧索引没有来源列, 按未知保护
+            if owner_ok and wm.get("not_deleted"):
+                if ident_ok:
+                    if wm.get("r18") == 1:
+                        ratings.append(1)
+                    elif kind == "manual" and not src_aid and not md5_hits:
+                        # 手工归属只说明「当前归属是谁」, 不能证明真实来源普通;
+                        # 没有可核实来源/内容身份时保持未知 (安全模式继续遮挡)。
+                        ratings.append(None)
+                    else:
+                        ratings.append(None if wm.get("r18") is None
+                                      else int(wm["r18"]))
+                elif wm.get("r18") == 1:
+                    ratings.append(1)      # 文件已换但归属仍明确受限
+                else:
+                    ratings.append(None)   # 文件已换, 普通归属不能再作为放行依据
+            elif wm.get("r18") == 1:
+                ratings.append(1)          # 归属作品已失效但仍明确 R18: 继续遮挡
+            safe_rating = combine_ratings(ratings)
+            # 身份未核验 (旧索引缺令牌/文件已变): 安全模式一律按未知遮挡, 等后台核验写入令牌
+            if needs_verify and safe_on:
+                safe_rating = None
+            # 要放行普通图时, 必须确认判级时的内容版本仍在: 令牌一致且能拿到
+            # 「拒绝写共享」句柄 (没有任何写入者)。安全模式关闭时列表不需要这步;
+            # 实际发图入口在关闭模式下也不做安全放行, 不会因此放出未核验字节。
+            if safe_rating == 0 and safe_on and not _media_release_ok(fp, cur_token):
+                safe_rating = None
             items.append({
                 "name": name,
                 "entry_id": "file:" + name,
@@ -13185,7 +14048,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "mtime_ns": str(int(st.st_mtime_ns)),
                 "file_id": _wall_file_id(st),
                 "size": int(r.get("size") or 0),
-                "md5": str(r.get("md5") or ""),
+                "md5": md5,
                 "width": int(r.get("width") or 0),
                 "height": int(r.get("height") or 0),
                 "artwork_id": aid,
@@ -13193,6 +14056,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "match_kind": kind,
                 "match_label": _WALL_MATCH_LABELS.get(kind, "未归属"),
                 "confidence": float(r.get("confidence") or 0),
+                "identity_pending": bool(needs_verify),
                 "title": r.get("title") or "",
                 "author_id": (wm.get("author_id") or "") if owner_ok else "",
                 "author_name": r.get("author_name") or "",
@@ -13206,13 +14070,20 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 "source_url": r.get("source_url") or (
                     "https://www.pixiv.net/artworks/" + str(r.get("artwork_id"))
                     if r.get("source") == "pixiv" and str(r.get("artwork_id") or "").isdigit() else ""),
-                "url": "/api/local-img?p=" + quote(name, safe="") + "&root=wall&_img_v=" + str(r.get("mtime") or 0),
-                # 安全模式用: 已归属的按作品标记, 未归属的留 None (前端按"不确定就当 R18"处理)
-                "is_r18": (int(r18) if r18 is not None else None),
+                "url": "/api/local-img?p=" + quote(name, safe="") + "&root=wall&_img_v=" + ver,
+                # 安全模式: 0 才允许真实图; 1=受限, None=未知/冲突 (前端 fail-safe)
+                "is_r18": safe_rating,
                 "current": 1 if name == cur_name else 0,
-                "thumb": "/api/local-img?p=" + quote(name, safe="") + "&root=wall&thumb=1&_img_v=" + str(r.get("mtime") or 0),
+                "thumb": "/api/local-img?p=" + quote(name, safe="") + "&root=wall&thumb=1&_img_v=" + ver,
             })
+        _t_items = time.perf_counter()
+        if timings is not None:
+            timings["items_ms"] = round((_t_items - _t_rating) * 1000, 1)
+            timings["items"] = len(items)
         groups = _wall_group_dupes(items)
+        _t_groups = time.perf_counter()
+        if timings is not None:
+            timings["groups_ms"] = round((_t_groups - _t_items) * 1000, 1)
         stats = {
             "total": len(items),
             "bytes": sum(i["size"] for i in items),
@@ -13223,13 +14094,29 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             "scanned_at": max((str(r.get("scanned_at") or "") for r in rows), default=""),
         }
         # 壁纸库 ≠ 壁纸夹：直接引用图库原图的设置记录不复制文件，但也要能在壁纸库里浏览/搜索。
-        library_items, library_refs, library_entries = _wall_library_items(d)
+        # compact=1: 只序列化一份完整列表 (含缺失/根外条目), 壁纸页的展示/筛选/选择都基于它;
+        # 默认: 保持旧契约 (library_items=可浏览, library_entries=全部)。
+        lib_browsable, library_refs, library_entries = _wall_library_items(
+            d, timings.setdefault("library", {}) if timings is not None else None)
+        if timings is not None:
+            timings["library_ms"] = round((time.perf_counter() - _t_groups) * 1000, 1)
         stats["library_refs"] = library_refs
         stats["library_total"] = len(items) + library_refs
-        return jsonify({"ok": True, "dir": str(d), "scanned": bool(items),
-                        "stats": stats, "items": items,
-                        "library_items": library_items,
-                        "library_entries": library_entries, "groups": groups})
+        payload = {"ok": True, "dir": str(d), "scanned": bool(items),
+                   "stats": stats, "items": items,
+                   "library_items": library_entries if compact else lib_browsable,
+                   "identity_pending": token_missing + token_stale,
+                   "identity_upgrade": bool(upgrade_running),
+                   "library_backfill": _wall_lib_backfill_running(),
+                   "groups": groups}
+        if not compact or want_legacy:
+            payload["library_entries"] = library_entries
+        if timings is not None:
+            timings["total_ms"] = round((time.perf_counter() - _t0) * 1000, 1)
+            payload["timings"] = timings
+            payload["timings"]["json_bytes"] = len(json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":")))
+        return jsonify(payload)
 
     @app.route("/api/wallpaper/files/scan", methods=["POST"])
     @wall_admin_exclusive
@@ -13247,8 +14134,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         with _WALL_FILES_LOCK:
             if _WALL_FILES["status"] == "scanning":
                 return jsonify({"ok": True, "already": True})
-            _WALL_FILES.update({"status": "scanning", "stage": "fast", "done": 0,
-                                "total": 0, "current": "", "error": "", "result": None})
+            _WALL_FILES.update({"status": "scanning", "stage": "fast", "mode": "scan",
+                                "done": 0, "total": 0, "current": "", "error": "",
+                                "result": None})
         img_root = Path(paths.user_data(
             _config["paths"].get("img_subdir") or "img")).resolve()
 
@@ -13263,12 +14151,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                                      progress_cb=_prog, deep=deep)
             except Exception as e:
                 with _WALL_FILES_LOCK:
-                    _WALL_FILES.update({"status": "error",
+                    _WALL_FILES.update({"status": "error", "mode": "",
                                         "error": f"{type(e).__name__}: {e}",
                                         "current": ""})
                 return
             with _WALL_FILES_LOCK:
-                _WALL_FILES.update({"status": "done", "at": time.time(),
+                _WALL_FILES.update({"status": "done", "mode": "", "at": time.time(),
                                     "current": "", "result": res})
 
         threading.Thread(target=_task, daemon=True, name="wall-files-scan").start()
@@ -13278,7 +14166,9 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
     def api_wallpaper_files_scan_status():
         """归属扫描进度 (只读)。status: idle / scanning / done / error。"""
         with _WALL_FILES_LOCK:
-            return jsonify(dict(_WALL_FILES))
+            payload = dict(_WALL_FILES)
+        payload["library_backfill"] = _wall_lib_backfill_running()
+        return jsonify(payload)
 
     @app.route("/api/wallpaper/files/recycle", methods=["POST"])
     @wall_admin_exclusive
@@ -13296,7 +14186,7 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict):
             return jsonify({"status": "error", "msg": "请求必须为 JSON 对象"}), 400
-        if _WALL_FILES.get('status') == 'scanning':
+        if _wall_scan_active():
             return jsonify({"status": "error", "msg": "归属扫描进行中，请结束后再删除"}), 409
         wall_dir, targets, invalid = _wall_stable_targets(data)
         if invalid:
@@ -14885,10 +15775,29 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         with _db() as db:
             res = db.list_trashed(kind)
         # 缩略图: 文件已搬进回收站 → 走 /api/local-img?root=trash 直读 (R18 仍由前端屏蔽)
-        for it in res.get("items", []):
+        items = res.get("items", [])
+        md5_by_item = {}
+        for it in items:
+            rel = it.get("cover_trash") or it.get("trash_rel_path")
+            try:
+                fp = _trash_abs(rel) if rel else None
+                md5_by_item[id(it)] = md5_cached(fp) if fp and fp.is_file() else ""
+            except Exception:
+                md5_by_item[id(it)] = ""
+        try:
+            with _db() as db:
+                md5_map = md5_rating_map(db.conn, md5_by_item.values())
+        except Exception:
+            md5_map = {}
+        for it in items:
             rel = it.get("cover_trash") or it.get("trash_rel_path")
             it["thumb"] = (f"/api/local-img?root=trash&p={quote(rel)}&thumb=1"
                            if rel else None)
+            # 回收站同样按「文件字节命中的所有页 + 原作品分级」合成, 冲突保持未知。
+            ratings = list(md5_map.get(md5_by_item.get(id(it)) or "", []))
+            rating = it.get("is_r18")
+            ratings.append(None if rating is None else int(rating))
+            it["is_r18"] = combine_ratings(ratings)
         return jsonify({"status": "ok", **res})
 
     @app.route("/api/library/trash/preview", methods=["POST"])
@@ -17417,32 +18326,52 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
     def _adopt_identity(f: Path):
         try:
             st = os.stat(str(f))
-            return {"size": int(st.st_size),
-                    "mtime_ns": int(getattr(st, "st_mtime_ns", 0)),
-                    "ino": int(getattr(st, "st_ino", 0)),
-                    "dev": int(getattr(st, "st_dev", 0))}
+            ident = {"size": int(st.st_size),
+                     "mtime_ns": int(getattr(st, "st_mtime_ns", 0)),
+                     "ino": int(getattr(st, "st_ino", 0)),
+                     "dev": int(getattr(st, "st_dev", 0))}
+            # 令牌 (ChangeTime:USN) 只用于快速判断变化; 权威依据是扫描时记下的内容哈希。
+            ident["change_token"] = file_change_token(f)
+            try:
+                from utils.hashutil import md5_of
+                ident["md5"] = md5_of(str(f))
+            except Exception:
+                ident["md5"] = ""
         except OSError:
             return None
+        return ident
 
     def _adopt_same_identity(a, b) -> bool:
+        """扫描时与处理时的身份是否指向同一版内容 (以内容哈希为准)。"""
         if not a or not b:
             return False
-        return (a.get("size") == b.get("size")
-                and a.get("mtime_ns") == b.get("mtime_ns")
-                and a.get("ino") == b.get("ino")
-                and a.get("dev") == b.get("dev"))
+        ma = str(a.get("md5") or "")
+        mb = str(b.get("md5") or "")
+        if ma or mb:
+            return bool(ma) and ma == mb
+        # 没有内容哈希时两者都无法证明, 一律按「无法核验」处理 (调用方会保留源件)
+        return False
 
     def _adopt_remove_source(src: Path, expected) -> "tuple[str, str]":
-        """按扫描身份移除源文件; 返回 (removed|kept|replaced, reason)。"""
+        """按扫描身份移除源文件; 返回 (removed|kept|replaced, reason)。
+
+        内容哈希与删除在同一个拒绝写句柄上完成 (见 ``unlink_if_identity``),
+        同大小/同时间/同令牌的原地改写也不会误删新文件。"""
         if not expected:
             return ("kept", "无法核验源文件身份，已保留")
+        if not str(expected.get("md5") or ""):
+            return ("kept", "无法核验文件内容，已保留")
         return _adopt_unlink_identity(str(src), expected)
 
-    def _adopt_registered_identity_ok(rel_img: str, src: Path, img_root: Path):
+    def _adopt_registered_identity_ok(rel_img: str, src: Path, img_root: Path,
+                                      expect_md5: str = "",
+                                      expect_size=None):
         """目标同名文件已登记时, 核验它是不是收件箱这张图的副本。
 
         优先用转换记录的 source_md5/source_file_size 比源文件; 没有转换记录时用目标
-        的 md5/file_size 比源文件。True=同一张, False=不是/未登记, None=无法核验。"""
+        的 md5/file_size 比源文件。调用方传入扫描时确认的内容哈希/大小时直接用,
+        不再二次读源文件 (避免核验前后内容被换)。True=同一张, False=不是/未登记,
+        None=无法核验。"""
         from utils.hashutil import md5_of
         try:
             with _db() as db:
@@ -17453,15 +18382,14 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         except Exception:
             return None
         try:
-            size = src.stat().st_size
-        except OSError:
+            size = (int(expect_size) if expect_size is not None
+                    else src.stat().st_size)
+        except (OSError, TypeError, ValueError):
             return None
-        digest = {}
+        scanned = str(expect_md5 or "").strip().lower()
 
         def _src_md5() -> str:
-            if "v" not in digest:
-                digest["v"] = md5_of(str(src))
-            return digest["v"]
+            return scanned if scanned else md5_of(str(src))
 
         src_md5 = conv.get("source_md5")
         src_size = conv.get("source_file_size")
@@ -17498,6 +18426,12 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
         if src.suffix.lower() not in img_ext:
             return {"outcome": "skipped", "rel": rel, "file": name,
                     "reason": "不是图片"}
+        expect_md5 = str((expected or {}).get("md5") or "").strip().lower()
+        expect_size = (expected or {}).get("size")
+        if not expect_md5:
+            return {"outcome": "skipped", "rel": rel, "file": name,
+                    "reason": "无法核验文件内容，已保留（未入库）",
+                    "removed": False, "kept": True}
         info = actual_format_info(src)
         fmt = str(info.get("actual_format") or "").lower()
         actual_ext = extension_for_format(fmt, src.suffix.lower())
@@ -17512,7 +18446,8 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             verdict = False
             for nm in existing:
                 cand_rel = str((dest_dir / nm).relative_to(img_root)).replace("\\", "/")
-                v = _adopt_registered_identity_ok(cand_rel, src, img_root)
+                v = _adopt_registered_identity_ok(cand_rel, src, img_root,
+                                                  expect_md5, expect_size)
                 if v is True:
                     verdict = True
                     break
@@ -17534,101 +18469,129 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                         "removed": False, "kept": True}
             if verdict is None:
                 return {"outcome": "skipped", "rel": rel, "file": name,
-                        "reason": "图库里已有同名文件，但无法核验内容，已保留"}
+                        "reason": "图库里已有同名文件，但无法核验内容，已保留",
+                        "removed": False, "kept": True}
+            # 同名但内容不同: 图库保留已入库原图, 收件箱里的新图保留待处理。
             return {"outcome": "skipped", "rel": rel, "file": name,
-                    "reason": "图库里已有同名文件"}
+                    "reason": "图库里已有同名文件（内容不同），已保留",
+                    "removed": False, "kept": True}
 
-        conv = apply_ingest_format(src, out_path=target, enabled=auto_png,
-                                   delete_source=False)
-        final_target = target
-        convert_failed = None
-        if conv.get("ok") and auto_png and not target.exists():
-            # 动图/多帧保持原格式: 按实际扩展名复制入库
-            fallback = dest_dir / (src.stem + actual_ext)
-            if fallback.exists():
+        # 复制前再确认一次：入库数据必须来自扫描时那一版内容。
+        # 用「拒绝写共享」的句柄把源内容复制成临时副本并边复制边算 MD5，
+        # 之后所有读取/转换都只碰这份稳定副本，源文件路径此后怎么变都不影响结果。
+        _adopt_call_hook("precopy", rel=rel, file=name)
+        stage = dest_dir / ".vixiq-adopt-tmp" / uuid.uuid4().hex
+        try:
+            work = stage / name
+            status, why = _copy_if_content(src, work, expected)
+            if status != "ok":
                 return {"outcome": "skipped", "rel": rel, "file": name,
-                        "reason": "图库里已有同名文件"}
-            try:
-                _sh.copy2(str(src), str(fallback))
-            except Exception as e:
-                return {"outcome": "failed", "rel": rel, "file": name,
-                        "reason": f"复制失败: {e}"}
-            final_target = fallback
-            conv = dict(conv, current_path=str(fallback))
-        if not conv.get("ok"):
-            if conv.get("reason") == "unreadable" or not auto_png:
-                return {"outcome": "failed", "rel": rel, "file": name,
-                        "reason": conv.get("note") or "图片无法打开"}
-            # 可解码但 PNG 编码失败: 回退原格式入库, 并作为附加结果说明原因
-            fallback = dest_dir / (src.stem + actual_ext)
-            if fallback.exists():
+                        "reason": why or "内容核验失败，已保留（未入库）",
+                        "removed": False, "kept": True}
+            _adopt_call_hook("postcopy", rel=rel, file=name, work=str(work))
+            if md5_of(str(work)) != expect_md5:
                 return {"outcome": "skipped", "rel": rel, "file": name,
-                        "reason": "图库里已有同名文件"}
+                        "reason": "源文件内容在复制期间发生变化，已保留（未入库）",
+                        "removed": False, "kept": True}
+            conv = apply_ingest_format(work, out_path=target, enabled=auto_png,
+                                       delete_source=False)
+            final_target = target
+            convert_failed = None
+            if conv.get("ok") and auto_png and not target.exists():
+                # 动图/多帧保持原格式: 按实际扩展名复制入库
+                fallback = dest_dir / (src.stem + actual_ext)
+                if fallback.exists():
+                    return {"outcome": "skipped", "rel": rel, "file": name,
+                            "reason": "图库里已有同名文件，已保留",
+                            "removed": False, "kept": True}
+                try:
+                    _sh.copy2(str(work), str(fallback))
+                except Exception as e:
+                    return {"outcome": "failed", "rel": rel, "file": name,
+                            "reason": f"复制失败: {e}"}
+                final_target = fallback
+                conv = dict(conv, current_path=str(fallback))
+            if not conv.get("ok"):
+                if conv.get("reason") == "unreadable" or not auto_png:
+                    return {"outcome": "failed", "rel": rel, "file": name,
+                            "reason": conv.get("note") or "图片无法打开"}
+                # 可解码但 PNG 编码失败: 回退原格式入库, 并作为附加结果说明原因
+                fallback = dest_dir / (src.stem + actual_ext)
+                if fallback.exists():
+                    return {"outcome": "skipped", "rel": rel, "file": name,
+                            "reason": "图库里已有同名文件，已保留",
+                            "removed": False, "kept": True}
+                try:
+                    _sh.copy2(str(work), str(fallback))
+                except Exception as e:
+                    return {"outcome": "failed", "rel": rel, "file": name,
+                            "reason": f"复制失败: {e}"}
+                final_target = fallback
+                convert_failed = {
+                    "file": name,
+                    "reason": conv.get("note") or "PNG 转换失败，已保留原格式",
+                }
+                conv = {"ok": True, "converted": False, "record": False,
+                        "current_format": fmt or actual_ext.lstrip("."),
+                        "source_format": None, "source_file_size": None,
+                        "source_md5": None, "converted_at": None, "note": ""}
+            rel_img = str(final_target.relative_to(img_root)).replace("\\", "/")
             try:
-                _sh.copy2(str(src), str(fallback))
+                with _db() as db:
+                    ext_id = db.register_foreign_file(
+                        rel_img, md5=md5_of(str(final_target)),
+                        file_size=final_target.stat().st_size)
             except Exception as e:
+                # 登记抛异常: 撤掉本次副本, 源图留在收件箱, 重试不被同名挡住
+                try:
+                    final_target.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 return {"outcome": "failed", "rel": rel, "file": name,
-                        "reason": f"复制失败: {e}"}
-            final_target = fallback
-            convert_failed = {
-                "file": name,
-                "reason": conv.get("note") or "PNG 转换失败，已保留原格式",
+                        "reason": f"登记失败: {e}"}
+            if not ext_id:
+                # 登记不上 (例如已登记过同一路径) → 把复制进来的副本撤掉, 别留半成品
+                try:
+                    final_target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return {"outcome": "skipped", "rel": rel, "file": name,
+                        "reason": "已在图库登记过"}
+            try:
+                with _db() as db:
+                    db.cleanup_orphans()
+            except Exception:
+                pass
+            _adopt_call_hook("preunlink", rel=rel, file=name)
+            rm, rm_reason = _adopt_remove_source(src, expected)
+            removed = rm == "removed"
+            kept = not removed
+            if removed:
+                keep_reason = ""
+            elif rm == "replaced":
+                keep_reason = "已入库，收件箱同名文件已被替换，已保留（未移走）"
+            else:
+                keep_reason = "已入库，收件箱原件仍在" + (
+                    f"（{rm_reason}）" if rm_reason else "")
+            record = {
+                "kind": "imported", "target": str(final_target), "ok": True,
+                "converted": bool(conv.get("converted")),
+                "record_conversion": bool(conv.get("record")),
+                "current_format": conv.get("current_format"),
+                "source_format": conv.get("source_format"),
+                "source_file_size": conv.get("source_file_size"),
+                "source_md5": conv.get("source_md5"),
+                "converted_at": conv.get("converted_at"),
             }
-            conv = {"ok": True, "converted": False, "record": False,
-                    "current_format": fmt or actual_ext.lstrip("."),
-                    "source_format": None, "source_file_size": None,
-                    "source_md5": None, "converted_at": None, "note": ""}
-        rel_img = str(final_target.relative_to(img_root)).replace("\\", "/")
-        try:
-            with _db() as db:
-                ext_id = db.register_foreign_file(
-                    rel_img, md5=md5_of(str(final_target)),
-                    file_size=final_target.stat().st_size)
-        except Exception as e:
-            # 登记抛异常: 撤掉本次副本, 源图留在收件箱, 重试不被同名挡住
+            return {"outcome": "imported", "rel": rel, "file": name,
+                    "target": rel_img, "removed": removed, "kept": kept,
+                    "reason": keep_reason,
+                    "convert_failed": convert_failed, "ingest_record": record}
+        finally:
             try:
-                final_target.unlink(missing_ok=True)
-            except OSError:
+                _sh.rmtree(stage, ignore_errors=True)
+            except Exception:
                 pass
-            return {"outcome": "failed", "rel": rel, "file": name,
-                    "reason": f"登记失败: {e}"}
-        if not ext_id:
-            # 登记不上 (例如已登记过同一路径) → 把复制进来的副本撤掉, 别留半成品
-            try:
-                final_target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return {"outcome": "skipped", "rel": rel, "file": name,
-                    "reason": "已在图库登记过"}
-        try:
-            with _db() as db:
-                db.cleanup_orphans()
-        except Exception:
-            pass
-        rm, rm_reason = _adopt_remove_source(src, expected)
-        removed = rm == "removed"
-        kept = not removed
-        if removed:
-            keep_reason = ""
-        elif rm == "replaced":
-            keep_reason = "已入库，收件箱同名文件已被替换，已保留（未移走）"
-        else:
-            keep_reason = "已入库，收件箱原件仍在" + (
-                f"（{rm_reason}）" if rm_reason else "")
-        record = {
-            "kind": "imported", "target": str(final_target), "ok": True,
-            "converted": bool(conv.get("converted")),
-            "record_conversion": bool(conv.get("record")),
-            "current_format": conv.get("current_format"),
-            "source_format": conv.get("source_format"),
-            "source_file_size": conv.get("source_file_size"),
-            "source_md5": conv.get("source_md5"),
-            "converted_at": conv.get("converted_at"),
-        }
-        return {"outcome": "imported", "rel": rel, "file": name,
-                "target": rel_img, "removed": removed, "kept": kept,
-                "reason": keep_reason,
-                "convert_failed": convert_failed, "ingest_record": record}
 
     def _adopt_run(task_id: str, rels: list, input_root: Path, img_root: Path,
                    dest_dir: Path) -> None:
@@ -17738,6 +18701,10 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
                 if ident is None:
                     settle({"outcome": "failed", "rel": rel,
                             "reason": "无法核验该文件（读取失败），已保留"})
+                    continue
+                if not (entry["identity"].get("md5") and ident.get("md5")):
+                    settle({"outcome": "skipped", "rel": rel,
+                            "reason": "无法核验文件内容，已保留（未入库）"})
                     continue
                 if not _adopt_same_identity(entry["identity"], ident):
                     settle({"outcome": "skipped", "rel": rel,
@@ -18652,57 +19619,305 @@ background:#1976d2;color:#fff;font-size:15px;cursor:pointer}
             _reporter().log(f"设置已保存: 下载后自动收藏到 pixiv（{vis}）")
         return jsonify({"ok": True, **upd})
 
+    # ---- 作者关注状态: 按「Pixiv 账号 + 作者 ID」缓存最后一次确认值 ----
+    def _follow_account_key() -> str:
+        try:
+            return str((_load_account() or {}).get("user_id") or "local")
+        except Exception:
+            return "local"
+
+    def _follow_cache_get(author_ids, account=None) -> dict:
+        ids = sorted({str(x).strip() for x in (author_ids or [])
+                      if str(x).strip().isdigit()})[:500]
+        if not ids:
+            return {}
+        acc = account or _follow_account_key()
+        out = {}
+        try:
+            with _db() as db:
+                for i in range(0, len(ids), 400):
+                    chunk = ids[i:i + 400]
+                    ph = ",".join("?" * len(chunk))
+                    for r in db.conn.execute(
+                            f"SELECT author_id, followed, checked_at "
+                            f"  FROM author_follow_state "
+                            f" WHERE account_id=? AND author_id IN ({ph})",
+                            [acc] + chunk):
+                        out[str(r["author_id"])] = {
+                            "state": "followed" if int(r["followed"]) else "not_followed",
+                            "checked_at": str(r["checked_at"] or ""),
+                        }
+        except Exception:
+            return {}
+        return out
+
+    def _follow_cache_set(author_id, followed, account=None) -> None:
+        aid = str(author_id or "").strip()
+        if not aid.isdigit():
+            return
+        acc = account or _follow_account_key()
+        try:
+            with _db() as db:
+                db.set_author_follow_state(acc, aid, followed)
+        except Exception:
+            pass
+
+    @app.route("/api/authors/follow-state")
+    def api_authors_follow_state():
+        """批量读取当前 Pixiv 账号下已确认的关注状态 (只读缓存, 不联网)。"""
+        ids = str(request.args.get("ids") or "").split(",")
+        return jsonify({"ok": True, "account": _follow_account_key(),
+                        "items": _follow_cache_get(ids)})
+
+    @app.route("/api/library/author-follow-targets")
+    def api_library_author_follow_targets():
+        """全库可核对的 pixiv 作者 (纯数字 ID), 供「刷新全部作者状态」分批使用。"""
+        with _db() as db:
+            rows = db.conn.execute(
+                "SELECT author_id FROM authors "
+                " WHERE author_id GLOB '[0-9]*' "
+                "   AND author_id NOT GLOB '*[^0-9]*' "
+                " ORDER BY author_id").fetchall()
+        ids = [str(r["author_id"]) for r in rows]
+        return jsonify({"ok": True, "total": len(ids), "ids": ids,
+                        "account": _follow_account_key()})
+
+    @app.route("/api/library/author-delete", methods=["POST"])
+    def api_library_author_delete():
+        """批量删除作者记录 (只删作者行, 不删图片/作品, 不联动 pixiv 取关)。
+
+        有作品、回收站记录或壁纸引用依赖的作者必须跳过并说明原因, 由用户先处理。
+        """
+        data = request.get_json(silent=True) or {}
+        ids = [str(x).strip() for x in (data.get("author_ids") or [])
+               if str(x).strip()]
+        deleted, skipped = [], []
+        with _db() as db:
+            for aid in ids:
+                row = db.conn.execute(
+                    "SELECT author_id FROM authors WHERE author_id=?", (aid,)).fetchone()
+                if not row:
+                    skipped.append({"author_id": aid, "reason": "作者不存在"})
+                    continue
+                works = int(db.conn.execute(
+                    "SELECT COUNT(*) FROM artworks WHERE author_id=?", (aid,)).fetchone()[0])
+                trash = int(db.conn.execute(
+                    "SELECT COUNT(*) FROM artworks WHERE author_id=? AND trashed_at IS NOT NULL",
+                    (aid,)).fetchone()[0])
+                wall = int(db.conn.execute(
+                    "SELECT COUNT(*) FROM wallpaper_files WHERE artwork_id IN "
+                    "(SELECT artwork_id FROM artworks WHERE author_id=?)", (aid,)).fetchone()[0])
+                lib = int(db.conn.execute(
+                    "SELECT COUNT(*) FROM wallpaper_library_entries WHERE "
+                    "source_artwork_id IN (SELECT artwork_id FROM artworks WHERE author_id=?) "
+                    "   OR owner_artwork_id IN (SELECT artwork_id FROM artworks WHERE author_id=?)",
+                    (aid, aid)).fetchone()[0])
+                if works or trash or wall or lib:
+                    bits = []
+                    if works:
+                        bits.append(f"{works} 个作品")
+                    if trash:
+                        bits.append(f"{trash} 个回收站作品")
+                    if wall or lib:
+                        bits.append(f"{wall + lib} 条壁纸引用")
+                    skipped.append({"author_id": aid,
+                                    "reason": "存在依赖：" + "、".join(bits)})
+                    continue
+                db.delete_author_row(aid)
+                deleted.append(aid)
+            db.conn.commit()
+        return jsonify({"ok": True, "deleted": deleted, "skipped": skipped})
+
+    def _pixiv_user_id_from_url(url: str):
+        """只接受归属明确的 Pixiv 用户主页, 返回规范十进制 ID; 其余返回 None。"""
+        try:
+            from urllib.parse import urlparse
+            u = urlparse(str(url or "").strip())
+            if u.scheme.lower() not in ("http", "https"):
+                return None
+            host = (u.hostname or "").lower()
+            if host not in ("pixiv.net", "www.pixiv.net"):
+                return None
+            m = re.match(r"^/(?:[a-z]{2}/)?users/(\d+)/?(?:/.*)?$",
+                         u.path or "", re.IGNORECASE)
+            if not m:
+                return None
+            return str(int(m.group(1)))
+        except Exception:
+            return None
+
+    @app.route("/api/library/author-add", methods=["POST"])
+    def api_library_author_add():
+        """添加作者: Pixiv 数字 ID / 合法 Pixiv 主页 / 本地作者名。
+
+        Pixiv ID 先规范十进制再去重; 链接只认 pixiv.net 的用户主页 (含 /en/users/ 变体);
+        本地作者沿用 ``ensure_local_author`` 建档, 同名可独立存在。
+        """
+        data = request.get_json(silent=True) or {}
+        raw_id = str(data.get("author_id") or "").strip()
+        raw_url = str(data.get("url") or "").strip()
+        raw_name = str(data.get("name") or "").strip()
+        aid = ""
+        ref_url = ""
+        if raw_url:
+            if "://" in raw_url or "users/" in raw_url.lower():
+                aid = _pixiv_user_id_from_url(raw_url) or ""
+                if not aid:
+                    return jsonify({"ok": False,
+                                    "error": "只接受 pixiv.net 的作者主页链接"}), 400
+                ref_url = raw_url
+            else:
+                return jsonify({"ok": False, "error": "作者主页链接格式无效"}), 400
+        if raw_id:
+            if raw_id.isdigit():
+                nid = str(int(raw_id))
+                if nid == "0":
+                    return jsonify({"ok": False, "error": "作者 ID 无效"}), 400
+                if aid and aid != nid:
+                    return jsonify({"ok": False,
+                                    "error": "作者 ID 与主页链接不一致"}), 400
+                aid = nid
+            elif "://" in raw_id or "users/" in raw_id.lower():
+                parsed = _pixiv_user_id_from_url(raw_id)
+                if not parsed:
+                    return jsonify({"ok": False,
+                                    "error": "只接受 pixiv.net 的作者主页链接"}), 400
+                if aid and aid != parsed:
+                    return jsonify({"ok": False,
+                                    "error": "作者 ID 与主页链接不一致"}), 400
+                aid = parsed
+            else:
+                raw_name = raw_name or raw_id
+        if not aid:
+            name = raw_name or raw_id or raw_url
+            if not name:
+                return jsonify({"ok": False,
+                                "error": "请输入 Pixiv 作者 ID、主页链接或本地作者名"}), 400
+            if len(name) > 80:
+                return jsonify({"ok": False, "error": "作者名过长"}), 400
+            with _db() as db:
+                new_id = db.ensure_local_author(name, force_new=True)
+                row = db.get_author(new_id) or {}
+            return jsonify({"ok": True, "author": {
+                "author_id": new_id, "name": row.get("name") or name,
+                "local": True, "created": True}})
+        canonical = f"https://www.pixiv.net/users/{aid}"
+        with _db() as db:
+            if db.conn.execute("SELECT 1 FROM authors WHERE author_id=?",
+                               (aid,)).fetchone():
+                return jsonify({"ok": False, "error": f"作者 ID {aid} 已存在"}), 409
+            rows = db.conn.execute(
+                "SELECT author_id, pixiv_url, urls_json FROM authors").fetchall()
+            for r in rows:
+                links = [str(r["pixiv_url"] or "")]
+                try:
+                    links += [str(x.get("url") if isinstance(x, dict) else x)
+                              for x in json.loads(r["urls_json"] or "[]")]
+                except Exception:
+                    pass
+                if any(_pixiv_user_id_from_url(x) == aid for x in links if x):
+                    return jsonify({"ok": False,
+                                    "error": f"该 Pixiv 主页已绑定作者 {r['author_id']}"}), 409
+                if ref_url and str(r["pixiv_url"] or "").strip().rstrip("/") == ref_url.rstrip("/"):
+                    return jsonify({"ok": False,
+                                    "error": f"该主页已绑定作者 {r['author_id']}"}), 409
+            name = raw_name or aid
+            db.upsert_author(aid, name, pixiv_url=canonical)
+            db.conn.commit()
+        return jsonify({"ok": True, "author": {"author_id": aid, "name": name,
+                                               "local": False}})
+
     @app.route("/api/pixiv/follow-status")
     def api_pixiv_follow_status():
-        """查是否已关注某位 pixiv 作者（纯读，按钮回显用）。"""
+        """查是否已关注某位 pixiv 作者（纯读，按钮回显用）。
+
+        账号在请求开始时固定: 中途换号/退出时丢弃回包, 不把结果写进新账号缓存。
+        """
         aid = str(request.args.get("author_id") or "").strip()
         if not aid.isdigit():
             return jsonify({"ok": False, "error": "只有 pixiv 作者（纯数字 ID）能关注"}), 400
+        account = _follow_account_key()
+        expected = str(request.args.get("account") or "").strip() or account
+        if expected != account:
+            return jsonify({"ok": False, "account": account, "account_changed": True,
+                            "error": "账号已切换，未查询"}), 409
         sess = _pixiv_http_session()
         if sess is None:
-            return jsonify({"ok": False, "error": "未登录 pixiv（到设置页登录后再试）"}), 400
+            return jsonify({"ok": False, "account": account,
+                            "error": "未登录 pixiv（到设置页登录后再试）"}), 400
+        if _follow_account_key() != expected:
+            return jsonify({"ok": False, "account": _follow_account_key(),
+                            "account_changed": True,
+                            "error": "账号已切换，未查询"}), 409
         try:
             followed = web_follow_state(sess, aid)
         except PixivWebActionError as e:
-            return jsonify({"ok": False, "error": str(e)}), 502
-        return jsonify({"ok": True, "author_id": aid, "followed": followed})
+            return jsonify({"ok": False, "account": account,
+                            "error": str(e),
+                            "cached": _follow_cache_get([aid], account=account).get(aid)}), 502
+        if _follow_account_key() != expected:
+            return jsonify({"ok": False, "account": _follow_account_key(),
+                            "account_changed": True,
+                            "error": "账号已切换，查询结果未保存"}), 409
+        _follow_cache_set(aid, followed, account=account)
+        return jsonify({"ok": True, "author_id": aid, "followed": followed,
+                        "account": account})
 
     @app.route("/api/pixiv/follow", methods=["POST"])
     def api_pixiv_follow():
         """关注 / 取关某位 pixiv 作者。
 
-        body: {"author_id": "...", "follow": true|false, "private"?: bool}
+        body: {"author_id": "...", "follow": true|false, "private"?: bool,
+               "account"?: "确认时的账号"}。
         follow 不传 = 按当前状态取反（前端一个按钮来回切）。
+        远程写入前核对预期账号与实际会话; 换号后不向新账号发旧批次的写请求。
         """
         data = request.get_json(silent=True) or {}
         aid = str(data.get("author_id") or "").strip()
         if not aid.isdigit():
             return jsonify({"ok": False, "error": "只有 pixiv 作者（纯数字 ID）能关注"}), 400
+        account = _follow_account_key()
+        expected = str(data.get("account") or "").strip() or account
+        if expected != account:
+            return jsonify({"ok": False, "account": account, "account_changed": True,
+                            "error": "账号已切换，未执行"}), 409
         sess = _pixiv_http_session()
         if sess is None:
-            return jsonify({"ok": False, "error": "未登录 pixiv（到设置页登录后再关注）"}), 400
+            return jsonify({"ok": False, "account": account,
+                            "error": "未登录 pixiv（到设置页登录后再关注）"}), 400
+        if _follow_account_key() != expected:
+            return jsonify({"ok": False, "account": _follow_account_key(),
+                            "account_changed": True,
+                            "error": "账号已切换，未执行"}), 409
         try:
             want = data.get("follow")
             if want is None:
                 want = not web_follow_state(sess, aid)
             want = bool(want)
+            if _follow_account_key() != expected:
+                return jsonify({"ok": False, "account": _follow_account_key(),
+                                "account_changed": True,
+                                "error": "账号已切换，未执行"}), 409
             if want:
                 web_follow(sess, aid, private=bool(data.get("private")))
             else:
                 web_unfollow(sess, aid)
         except PixivWebActionError as e:
-            return jsonify({"ok": False, "error": str(e)}), 502
+            return jsonify({"ok": False, "account": account, "error": str(e)}), 502
         who = aid
         try:
             with _db() as db:
                 who = str((db.get_author(aid) or {}).get("name") or aid)
         except Exception:
             pass
+        _follow_cache_set(aid, want, account=expected)
         audit_log.record("update", "关注 pixiv 作者",
                          f"{'已关注' if want else '已取关'} {who}（{aid}）", 1)
         _reporter().log(f"{'✅ 已关注' if want else '↩ 已取关'} pixiv 作者 {who}（{aid}）")
         mark_dirty("authors")
-        return jsonify({"ok": True, "author_id": aid, "followed": want})
+        return jsonify({"ok": True, "author_id": aid, "followed": want,
+                        "account": expected,
+                        "account_changed": _follow_account_key() != expected})
 
     @app.route("/api/safemode")
     def api_safemode_get():

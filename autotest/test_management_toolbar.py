@@ -293,7 +293,8 @@ class ManagementToolbarTests(unittest.TestCase):
                     "#%s 应随列表滚走, 不能吸在 %s 工具栏里" % (ident, name),
                 )
 
-        # 作者页的筛选仍放在展开区
+        # 2026-12-05: 作者「状态/来源」筛选上移到第一行 (仍是吸顶工具栏的一部分,
+        # 只是不再藏进可收起的 .management-extra); 仍不得被结果表格吸收。
         toolbar = self._toolbar_for("authors")
         extra = toolbar.find_descendants(
             lambda el: el.has_class("management-extra")
@@ -303,8 +304,8 @@ class ManagementToolbarTests(unittest.TestCase):
             element = self.doc.find_by_id(ident)
             self.assertIsNotNone(element, "missing #%s" % ident)
             self.assertTrue(
-                any(a in extra for a in element.ancestors),
-                "#%s must be inside authors .management-extra" % ident,
+                any(a is toolbar for a in element.ancestors),
+                "#%s must be inside authors toolbar" % ident,
             )
 
         for ident in ("lib-result", "authors-result", "wf-result",
@@ -436,16 +437,18 @@ class ManagementToolbarTests(unittest.TestCase):
         """2026-12-01: 随滚动正常回顶展开；三页分页行右端统一菜单按钮。"""
         state_js = (PROJECT_ROOT / "web" / "static" / _MANAGEMENT_DRAWER_STATE).read_text(encoding="utf-8")
         for token in ("setMode(mode, top = 0)", "this.mode", "collapsedAtTop",
-                      "input(direction, top)", "scroll(top"):
+                      "input(direction, top)", "scroll(top", "canPull(top"):
             self.assertIn(token, state_js, token)
         self.assertNotIn("pull(distance, threshold)", state_js)
 
         toolbar_js = (PROJECT_ROOT / "web" / "static" / _MANAGEMENT_TOOLBAR).read_text(encoding="utf-8")
         for token in ("vixiq.mgmt.mode.v1", "window.managementMenuExpand",
                       "function peekSchedule", "nav.addEventListener('mousemove'",
-                      "function onTabChange", "managementMenuExpand"):
+                      "function onTabChange", "managementMenuExpand",
+                      "mgmt-pull-hint", "PULL_THRESHOLD", "function addPull",
+                      "function settlePull", "canPull(main.scrollTop)"):
             self.assertIn(token, toolbar_js, token)
-        for old in ("mgmt-pull-hint", "PULL_WHEEL_NEED", "consumePull("):
+        for old in ("PULL_WHEEL_NEED", "consumePull("):
             self.assertNotIn(old, toolbar_js, old)
 
         # 分页行必须是工具栏的第一个块，分页内容与右端菜单按钮分离

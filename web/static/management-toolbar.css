@@ -400,9 +400,41 @@ main.management-compact .management-toolbar > .management-pager:first-child {
   .mgmt-menu-toggle .mgmt-toggle-icon { display: inline; font-size: 14px; }
 }
 
+/* 顶部主动下拉: 只位移结果列表, 标签栏与页码保持稳定 */
+.mgmt-pull-target {
+  will-change: transform;
+}
+
+/* 跟手提示: 固定在页码下方, 不参与布局 */
+.mgmt-pull-hint {
+  position: fixed;
+  left: 50%;
+  z-index: 35;
+  transform: translate(-50%, -4px);
+  background: var(--panel, #fff);
+  color: var(--text, #333);
+  border: 1px solid var(--border, #ddd);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s ease, transform .15s ease;
+}
+.mgmt-pull-hint.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
 /* 减少动画偏好 */
 @media (prefers-reduced-motion: reduce) {
   .management-toolbar {
     transition: none;
+  }
+  .mgmt-pull-hint,
+  .mgmt-pull-target {
+    transition: none !important;
   }
 }

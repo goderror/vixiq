@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Vixiq">
-<link rel="stylesheet" href="/static/style.css?v=20261204a">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261204a">
+<link rel="stylesheet" href="/static/style.css?v=20261204y">
+<link rel="stylesheet" href="/static/management-toolbar.css?v=20261204y">
 </head>
 <body>
 
@@ -306,7 +306,9 @@
           <button class="btn view-btn active" data-view="grid" title="网格视图">🟦 网格</button>
           <button class="btn view-btn" data-view="list" title="列表视图">☰ 列表</button>
         </span>
-        <button id="lib-sel-all" type="button" class="btn icon-toggle" title="全选本页 / 取消选择" aria-pressed="false"><span id="lib-sel-all-icon" aria-hidden="true">☐</span> 全选</button>
+        <button id="lib-sel-all" type="button" class="btn ghost lib-select-all"
+                title="全选本页 / 取消选择" aria-pressed="false"><span class="wf-select-box"
+                aria-hidden="true"></span><span id="lib-sel-all-text" class="wf-select-text">全选</span></button>
         <button id="lib-filter-btn" type="button" class="btn ghost lib-filter-btn"
                 aria-expanded="false" aria-controls="lib-filters" aria-label="打开筛选">筛选</button>
       </div>
@@ -468,6 +470,11 @@
           <button id="authors-search-clear" class="input-clear" type="button" title="清空" hidden>✕</button>
         </div>
         <button id="authors-search-btn" class="btn accent">搜索</button>
+        <div class="field-row lib-filters au-row-filters" id="authors-filters">
+        <select id="authors-f-status" title="按作者存续状态筛选"><option value="">状态: 全部</option><option value="alive">活跃中</option><option value="gone">已注销</option><option value="unknown">未知</option></select>
+        <select id="authors-f-source" title="按作品来源筛选"><option value="">来源: 全部</option><option value="pixiv">pixiv</option><option value="danbooru">danbooru</option><option value="twitter">X（推特）</option><option value="bilibili">bilibili</option><option value="ggac">GGAC</option><option value="other">未知来源</option></select>
+        <button id="authors-clear-filters" type="button" class="btn ghost" onclick="authorsClearFilters()" hidden>清除筛选</button>
+        <span class="au-filter-spacer"></span>
         <div class="lib-menu-wrap au-sort-wrap">
           <button id="authors-sort-btn" type="button" class="btn ghost au-sort-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="authors-sort-menu"
@@ -485,19 +492,6 @@
             <button type="button" role="menuitemradio" data-au-order="desc" aria-checked="true"><span class="wf-check" aria-hidden="true">✓</span>降序</button>
           </div>
         </div>
-        <div class="lib-menu-wrap au-more-wrap">
-          <button id="authors-more-btn" type="button" class="btn ghost au-more-btn"
-                  aria-haspopup="menu" aria-expanded="false" aria-controls="authors-more-menu" hidden>更多 ▾</button>
-          <div id="authors-more-menu" class="lib-menu au-more-menu" role="menu" aria-label="更多操作" hidden></div>
-        </div>
-      </div>
-      <div class="management-extra">
-        <div class="management-extra-inner">
-        <div class="field-row lib-filters au-row-filters" id="authors-filters">
-        <select id="authors-f-status" title="按作者存续状态筛选"><option value="">状态: 全部</option><option value="alive">活跃中</option><option value="gone">已注销</option><option value="unknown">未知</option></select>
-        <select id="authors-f-source" title="按作品来源筛选"><option value="">来源: 全部</option><option value="pixiv">pixiv</option><option value="danbooru">danbooru</option><option value="twitter">X（推特）</option><option value="bilibili">bilibili</option><option value="ggac">GGAC</option><option value="other">未知来源</option></select>
-        <button id="authors-clear-filters" type="button" class="btn ghost" onclick="authorsClearFilters()" hidden>清除筛选</button>
-        <span class="au-filter-spacer"></span>
         <div class="lib-menu-wrap au-filter-wrap">
           <button id="authors-filter-btn" type="button" class="btn ghost au-filter-btn"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="authors-filter-menu"
@@ -505,8 +499,38 @@
             class="wf-caret" aria-hidden="true">▾</span></button>
           <div id="authors-filter-menu" class="lib-menu au-filter-menu" role="menu" aria-label="筛选" hidden></div>
         </div>
-        <button id="authors-dupes-btn" type="button" class="btn ghost" onclick="openAuthorDuplicates()"
-          title="列出同名/同别名的重复作者，逐组确认合并">🔍 查找重复作者</button>
+        </div>
+      </div>
+      <div class="management-extra">
+        <div class="management-extra-inner">
+        <div id="authors-actions" class="au-action-row" role="group" aria-label="作者操作">
+          <div class="au-act-group au-batch" id="authors-batch-actions" role="group" aria-label="针对所选作者">
+            <span id="authors-sel-info" class="au-sel-info" hidden>已选 <b id="authors-sel-count">0</b>
+              <button id="authors-sel-clear" type="button" class="btn ghost"
+                      onclick="authorsClearSelection()" title="取消选择" aria-label="取消选择"><span class="au-long">取消选择</span><span class="au-short">清空</span></button></span>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="follow" data-au-need-selection
+                    title="关注所选作者" aria-label="关注所选作者">关注</button>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="unfollow" data-au-need-selection
+                    title="取消关注所选作者" aria-label="取消关注所选作者">取关</button>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="view-library" data-au-need-selection
+                    title="查看所选作者的库内作品" aria-label="查看所选作者的库内作品"><span class="au-long">查看库内作品</span><span class="au-short">库内</span></button>
+            <button type="button" class="btn ghost au-act-btn danger" data-au-act="delete" data-au-need-selection
+                    title="删除所选作者（保留作品与图片）" aria-label="删除所选作者"><span class="au-long">删除作者</span><span class="au-short">删除</span></button>
+          </div>
+          <div class="au-act-group au-global" id="authors-global-actions" role="group" aria-label="全库作者操作">
+            <button type="button" class="btn accent au-add-btn" data-au-act="add"
+                    title="添加作者" aria-label="添加作者"><span class="au-long">添加作者</span><span class="au-short">添加</span></button>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="refresh-all"
+                    title="刷新全部作者状态（存续）" aria-label="刷新全部作者状态"><span class="au-long">刷新全部作者状态</span><span class="au-short">刷新状态</span></button>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="refresh-all-follow"
+                    title="核对全部关注状态" aria-label="核对全部关注状态"><span class="au-long">核对全部关注状态</span><span class="au-short">核对关注</span></button>
+            <button type="button" class="btn ghost au-act-btn" data-au-act="refresh-status-failed"
+                    id="authors-refresh-status-failed" hidden title="重试失败作者状态"
+                    aria-label="重试失败作者状态"><span class="au-long">重试失败作者状态</span><span class="au-short">重试失败</span></button>
+            <button id="authors-dupes-btn" type="button" class="btn ghost au-act-btn"
+                    onclick="openAuthorDuplicates()" title="列出同名/同别名的重复作者，逐组确认合并"
+                    aria-label="查找重复作者"><span class="au-long">查找重复作者</span><span class="au-short">查重名</span></button>
+          </div>
         </div>
         </div>
       </div>
@@ -1151,10 +1175,10 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261204a"></script>
-<script src="/static/wallpaper-admin.js?v=20261204a"></script>
-<script src="/static/management-drawer-state.js?v=20261204a"></script>
-<script src="/static/management-toolbar.js?v=20261204a"></script>
+<script src="/static/app.js?v=20261204y"></script>
+<script src="/static/wallpaper-admin.js?v=20261204y"></script>
+<script src="/static/management-drawer-state.js?v=20261204y"></script>
+<script src="/static/management-toolbar.js?v=20261204y"></script>
 </body>
 </html>
 

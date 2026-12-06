@@ -3146,6 +3146,9 @@ def run_suite() -> SuiteResult:
     suite.add("T200", "🔍 图库以图搜图: 特征提取/加载/检索阶段 + 任务号读取 + 临时图清理 (隔离数据)", t200_library_similar_progress)
     suite.add("T210", "🏷 标签类别应用绑定目录: 预览/优先级/冲突/回退/壁纸引用 (隔离数据)", t210_tag_category_apply)
     suite.add("T211", "🖼 壁纸归属联动: 作者/作品标签只读关联 + 当前筛选结果分组 (隔离数据+Node)", t211_wallpaper_owner_links)
+    suite.add("T212", "🛡 壁纸安全模式: 来源/归属/MD5 多命中聚合 + 人工重归属与同名替换 + 当前桌面/回收站 (隔离数据)", t212_safemode_wallpaper_guard)
+    suite.add("T213", "☑ 图库全选对齐壁纸管理: 共用 16px 方框/三态/取消全选文案 + 选中/分页/空结果保持 (静态)", t213_gallery_select_all_shared)
+    suite.add("T214", "👤 作者管理: 关注状态缓存/账号隔离 + 批量关注/并集查看/删除保护/添加作者 (隔离数据)", t214_author_management)
     suite.add("T201", "🗑️ 清理缺失作品: 预览核对 + 复核/清理/回收阶段 + 跳过失败与任务归属 (隔离数据)", t201_missing_cleanup_progress)
     suite.add("T202", "🧹 清理临时目录: 扫描→逐顶层项计数 + 跳过/失败/链接保护 + 互斥 (隔离数据)", t202_temp_clean_progress)
     suite.add("T203", "✏️ 编辑作品: 只保存/记录实际改动 + 无改动不写库不刷新 (隔离数据)", t203_library_edit_actual_changes)
@@ -10577,7 +10580,7 @@ def t123_author_detail_from_keyword_and_srcauthor() -> None:
     # 前端资源版本必须跟着改 (改了 app.js/style.css 却不换 v=, 用户浏览器会用旧缓存)
     _mjs = _re.search(r'app\.js\?v=([\w.\-]+)', html)
     _mss = _re.search(r'style\.css\?v=([\w.\-]+)', html)
-    assert _mjs and _mss and _mjs.group(1) == "20261204a" and _mss.group(1) == "20261204a", \
+    assert _mjs and _mss and _mjs.group(1) == "20261204y" and _mss.group(1) == "20261204y", \
         (f"改了前端资源却没升 v= 版本号 (实读 app={_mjs and _mjs.group(1)} "
          f"css={_mss and _mss.group(1)} len={len(html)} 根={PROJECT_ROOT})")
 
@@ -10672,7 +10675,7 @@ def t124_artwork_big_tag_style() -> None:
             f"{scope} .tag 缺胶囊圆角"
 
     # ③ 版本号
-    assert _re.search(r'style\.css\?v=20261204a', html) and _re.search(r'app\.js\?v=20261204a', html), \
+    assert _re.search(r'style\.css\?v=20261204y', html) and _re.search(r'app\.js\?v=20261204y', html), \
         "改了前端资源却没升 v= 版本号"
     # ④ 设置页「版本与构建」只写版本事实, 不再挂解释性说明段落
     #    
@@ -11177,7 +11180,7 @@ def t127_wallpaper_current_trace() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         assert 'id="wall-card"' in html and 'onclick="wallRefresh()"' in html, "壁纸面板没接上"
         assert 'onclick="wallFold()"' in html, "壁纸面板缺收起按钮"
-        assert "style.css?v=20261204a" in html and "app.js?v=20261204a" in html, \
+        assert "style.css?v=20261204y" in html and "app.js?v=20261204y" in html, \
             "改了前端(壁纸面板)必须升 ?v= 防旧缓存"
         assert "window.wallRefresh = wallRefresh;" in js
         # 壁纸卡标题: 程序拼出来的标题(「来源夹 / 文件名」)不算真标题 —— 否则 AI 那句永远轮不到
@@ -13673,6 +13676,12 @@ def t136_page_download_engine_and_frontend() -> None:
     assert 'data-aid="${esc(w.artwork_id)}"' in js, "卡片少了 data-aid"
     # R18 安全模式: 远程低清与缩略图都必须先过打码这一关
     assert "safemode && isR18 && !pg._reveal" in js, "远程大图没走安全模式占位"
+    # 翻页加载态 (2026-12-05): 换页先撤下上一张, 转圈 + 页码, 失败可重试
+    assert "lb-loading-text" in js and "lb-retry" in js and "页加载失败" in js, \
+        "远程大图缺翻页加载/失败重试"
+    assert "keepVisible" in js and "lay.forEach((el) => el.classList.remove('show'))" in js, \
+        "换页前必须先撤下上一张"
+    assert ".lb-loading {" in css and ".lb-retry {" in css, "缺加载态样式"
     # ---------- ④′ 点击放大 1:1 · 两个弹窗共用一支 + 「不点就不取原图」----------
     # 低清与原图看不出区别: 弹窗里大图按容器缩放, master1200 与 img-original 都远超容器,
     # 肉眼一样 —— 只有 1:1 渲染才比得出。放大只重排**已加载**的那张, 不顺手去取原图。
@@ -13710,9 +13719,12 @@ def t136_page_download_engine_and_frontend() -> None:
     # 翻页必须取消上一页还没下完的图, 否则几张大图同时抢连接 → 页码变了图还是第一张
     assert "const pending = new Set();" in js and "cancelPending()" in js \
         and "pending.add(pre)" in js, "翻页没取消上一页的图片请求"
-    assert "swapLayer(f, token, st, true" in js and "if (token !== seq) return;" in js, \
-        "原图要延后到缩略图之后, 且换页后不再请求"
-    assert "if (hiOn) swapLayer(f" in js, "原图要**只在**点「显示原图」后才加载 (默认低清, 省流量)"
+    assert "const firstIsFull = !!(hiOn && hiDifferent)" in js \
+        and "closed || token !== seq" in js, \
+        "原图/低清一次只加载一层, 且换页/关闭后不再更新"
+    assert "const firstUrl = firstIsFull ? f : t" in js \
+        and "const secondUrl = hiDifferent ? (firstIsFull ? t : f) : ''" in js, \
+        "首选版本失败后要回退另一个版本; 默认低清, 显式原图优先"
     # ---------- ④″ 放大后真的拖得动 + 放大态吃满可用空间 ----------
     # 夹取必须用容器的实际渲染尺寸: curNw/curNh 存的是图片**自然尺寸**, 拿它当视口算出的上限
     # (自然-自然)/2 = 0, 平移量恒被夹成 0 → 拖不动。
@@ -13761,7 +13773,7 @@ def t136_page_download_engine_and_frontend() -> None:
     assert "folded ? 0.72 : 0.56" in js, "折叠后要把省下的高度还给大图"
     # 前端资源版本号 (改了 app.js/style.css 必须同步升, 否则浏览器吃旧缓存)
     _h = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "app.js?v=20261204a" in _h and "style.css?v=20261204a" in _h, "升一版防旧缓存"
+    assert "app.js?v=20261204y" in _h and "style.css?v=20261204y" in _h, "升一版防旧缓存"
 
     # ---------- ⑤ 遮挡修复 ----------
     assert "is-reordering" in js, "页序调整没有收起右下角两颗按钮的类"
@@ -14773,7 +14785,12 @@ def t153_wallpaper_usage() -> None:
             six = [x for x in entries if x["source_artwork_id"] == "666"]
             assert len(six) == 1 and six[0]["name"] == "new.png", six
             assert not any(x["name"] == "old.png" for x in entries), entries
+            # 默认无参数保持旧契约: 可浏览列表为空, 全部登记在 library_entries
             assert j2["library_items"] == [], j2["library_items"]
+            # 新壁纸页用 compact=1: 单份完整列表, 不再带 library_entries
+            jc = client.get("/api/wallpaper/files?compact=1").get_json()
+            assert len(jc["library_items"]) == 6, jc["library_items"]
+            assert "library_entries" not in jc, jc.keys()
 
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
             js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
@@ -15167,7 +15184,7 @@ def t158_tag_workspace() -> None:
                          "/edit"):
                 assert path in js, f"前端缺接口 {path}"
             assert ".tagws[hidden]" in css, "工作台 hidden 必须显式隐藏"
-            assert "style.css?v=20261204a" in html and "app.js?v=20261204a" in html
+            assert "style.css?v=20261204y" in html and "app.js?v=20261204y" in html
         finally:
             foldlg.pick_folder = orig_pick
             wsrv._paths_snapshot = orig_snap
@@ -15276,7 +15293,7 @@ def t159_library_tag_category_filter() -> None:
             for token in ("tagCategory", "tag_category", "renderTagCatSelect",
                           "#lib-f-tagcat"):
                 assert token in js, f"前端缺 {token}"
-            assert "style.css?v=20261204a" in html and "app.js?v=20261204a" in html
+            assert "style.css?v=20261204y" in html and "app.js?v=20261204y" in html
         finally:
             upaths.user_data = orig_ud
             if orig_img is not None:
@@ -15387,7 +15404,7 @@ def t161_gallery_filter_layout() -> None:
         assert token in js, f"前端缺 {token}"
     assert "libFilters.order = libFilters.order === 'desc' ? 'asc' : 'desc'" in js
     assert "r18: '0'" in js, "重置默认值应回到非 R18"
-    assert "style.css?v=20261204a" in html and "app.js?v=20261204a" in html
+    assert "style.css?v=20261204y" in html and "app.js?v=20261204y" in html
 
 
 def t162_health_detail_and_tray_folder() -> None:
@@ -15433,7 +15450,7 @@ def t162_health_detail_and_tray_folder() -> None:
     assert "CMD_OPEN_LIBRARY" in tray_src
     assert "def _open_library_folder" in tray_src
     assert "img_subdir" in tray_src, "打开图库文件夹必须定位到图库根"
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t154_tidy_rmdir_safety() -> None:
@@ -16144,7 +16161,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    assert "同步磁盘索引" in html and "20261204a" in html
+    assert "同步磁盘索引" in html and "20261204y" in html
     for token in ("manualSyncDisk", "showSyncResult", "openMissingCleanup",
                   "applyMissingCleanup", "/api/library/missing-items",
                   "recycle_files", "root_available", "scan_incomplete",
@@ -16560,7 +16577,7 @@ def t169_png_ingest_normalization() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
     for token in ("转为 PNG", "已复用 <b>${nReused}</b> 张", "待确认 <b>${nPending}</b> 张",
                   "未能转为 PNG", "源文件保持原位", "源文件全程保持原位",
                   "reused", "pending", "convert_failed"):
@@ -17732,7 +17749,7 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
     for token in ("openJpgConvert", "applyJpgConvert", "retryJpgRecycle",
                   "fmtConversion", "convert-to-jpg/preview", "转为 JPG",
                   "白色背景", "来源未记录"):
@@ -20282,7 +20299,7 @@ def t179_backup_progress_jobs() -> None:
                   "op-charge", "op-flow", "prefers-reduced-motion"):
         assert token in css, f"缺少备份进度样式 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "style.css?v=20261204a" in html and "app.js?v=20261204a" in html
+    assert "style.css?v=20261204y" in html and "app.js?v=20261204y" in html
 
 
 def t180_r18_tag_field_sync() -> None:
@@ -20488,7 +20505,7 @@ def t181_wallpaper_library_originals() -> None:
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'data-wf-scope="library"' in html and '>壁纸库</button>' in html
-    assert "20261204a" in html
+    assert "20261204y" in html
     # 排序按钮在第一行; 隐藏的 #wf-sort 状态载体仍在筛选行内, 供旧逻辑/断言使用
     filters_i, sort_i, extra_i = html.index('id="wf-filters"'), html.index('id="wf-sort"'), \
         html.index('id="wf-extra-tools"')
@@ -20861,12 +20878,12 @@ def t183_wallpaper_library_safety_grading() -> None:
             assert j["ok"] is True, j
             lib = {x["rel"]: x for x in j["library_items"]}
             expect = {
-                "作者A/g.png": 0,           # 有效普通
+                "作者A/g.png": None,        # 页面 MD5 为空: 路径只能当线索
                 "作者B/r.png": 1,           # 有效 R18
                 "作者C/s.png": 1,           # 历史普通 → 当前 R18 页
                 "作者E/n.png": None,        # 没有当前页登记
                 "作者F/c.png": None,        # 多个页指向同一路径
-                "作者H/b.png": 0,           # 反斜杠路径规范化后仍能核对
+                "作者H/b.png": None,        # 反斜杠路径但 MD5 为空
                 "作者I/d.png": None,        # 作品已失效
                 "作者J/t.png": None,        # 页在回收站
             }
@@ -20922,9 +20939,11 @@ def t183_wallpaper_library_safety_grading() -> None:
                         "conflict": "mask", "lbKnown": 0, "lbUnknown": 1}, data
 
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    trace = (PROJECT_ROOT / "core" / "wallpaper_trace.py").read_text(encoding="utf-8")
     for token in ("p.trashed_at IS NULL", "a.deleted_at IS NULL",
-                  "LOWER(REPLACE(p.local_path, char(92), '/'))",
-                  "len(regs) == 1"):
+                  "LOWER(REPLACE(p.local_path, char(92), '/'))"):
+        assert token in trace, f"缺少壁纸库安全分级接线 {token}"
+    for token in ("len(usable) > 1", "combine_ratings(ratings)"):
         assert token in srv, f"缺少壁纸库安全分级接线 {token}"
     for token in ("safeThumb(f.thumb, f)", "f.is_r18 == null ? 1 : f.is_r18"):
         assert token in js, f"缺少壁纸库安全分级前端接线 {token}"
@@ -20964,7 +20983,7 @@ def t184_wallpaper_toolbar_layout() -> None:
     # 详情入口只保留工具栏摘要上的 ⓘ; 工具菜单与上方独立大按钮不再各放一份
     assert html.count('id="wf-folder-info-btn"') == 1
     assert '<span>壁纸夹信息</span>' not in html
-    assert "20261204a" in html
+    assert "20261204y" in html
 
     js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
     for token in ("WF_SCOPE_STATE", "initWallpaperToolbarLayout", "wallSyncSortUI",
@@ -21130,27 +21149,32 @@ def t185_author_toolbar_layout() -> None:
         'id="authors-sort-btn"', 'id="authors-sort-menu"', 'aria-controls="authors-sort-menu"',
         'data-au-sort="name"', 'data-au-sort="id"', 'data-au-sort="count"',
         'data-au-sort="last_updated"', 'data-au-order="asc"', 'data-au-order="desc"',
-        'id="authors-more-btn"', 'id="authors-more-menu"', 'id="authors-filter-btn"',
+        'id="authors-actions"', 'id="authors-batch-actions"', 'id="authors-global-actions"',
+        'id="authors-filter-btn"',
         'id="authors-filter-menu"', 'id="authors-clear-filters"', 'id="authors-dupes-btn"',
         'class="field-row lib-filters au-row-filters"',
     ):
         assert token in html, f"缺少作者工具栏结构 {token}"
-    assert "20261204a" in html
+    assert "authors-more-btn" not in html and "authors-more-menu" not in html, \
+        "作者操作总下拉应已移除"
+    assert "20261204y" in html
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     for token in ("authorsNextSort", "authorsFilterCount", "authorsSyncSortUI",
                   "authorsSyncFiltersUI", "authorsSetSortField", "authorsSetSortOrder",
                   "authorsClearFilters", "initAuthorsToolbarLayout", "sortAuthors",
                   "authorsSortArrow", "AUTHORS_SORT_DEFAULT_ORDER", "e.stopPropagation()",
-                  "'authors-sort-btn', 'authors-sort-menu'", "'authors-more-btn', 'authors-more-menu'",
+                  "'authors-sort-btn', 'authors-sort-menu'", "'authors-filter-btn', 'authors-filter-menu'",
                   "auToggleMenu"):
         assert token in js, f"缺少作者工具栏接线 {token}"
     # 2026-12-01 三页菜单统一: 作者旧的开合开关已删除, 更多菜单只保留排序/筛选/重复检测
     assert "authorsPaintMoreToggle" not in js, "作者旧菜单开关残留"
     assert "authors-more-toggle" not in html, "作者更多菜单旧开关残留"
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    for token in ("@media (max-width: 980px)", ".au-more-wrap", ".au-sort-arrow",
-                  "#authors-filters", ".au-filter-menu", ".au-filter-spacer"):
+    for token in ("@media (max-width: 980px)", ".au-action-row", ".au-act-group",
+                  "@media (min-width: 981px) and (max-width: 1250px)",
+                  ".au-sort-arrow", "#authors-filters", ".au-filter-menu",
+                  ".au-filter-spacer"):
         assert token in css, f"缺少作者工具栏样式 {token}"
 
     a = js.index("const AUTHORS_SORT_LABELS")
@@ -21251,7 +21275,7 @@ def t186_tidy_progress() -> None:
                   "api_library_tidy_apply_job_status", 'stage"] = "清理空目录"',
                   "rmdir_done"):
         assert token in srv, f"缺少整理进度服务端 {token}"
-    assert "20261204a" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    assert "20261204y" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21396,7 +21420,7 @@ def t187_tidy_concurrency_and_results() -> None:
     for token in ("_tidy_run_guard", '"reused": True', '"planned": False',
                   "整理正在执行中", "if rmdir_total:"):
         assert token in srv, f"缺少整理返修服务端 {token}"
-    assert "20261204a" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    assert "20261204y" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21767,7 +21791,7 @@ def t188_import_progress_jobs() -> None:
                   "source_changed", "_src_state", "expected=snapshot",
                   '"源文件已变化"', '"源文件已消失"'):
         assert token in srv, f"缺少导入进度服务端 {token}"
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t189_shared_progress_controls() -> None:
@@ -21793,7 +21817,7 @@ def t189_shared_progress_controls() -> None:
     assert "_tidyRunPromise" not in js and "_importRunPromise" not in js, \
         "旧轮询 Promise 应并入 _opTracks"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t190_shared_progress_owner_timeout_a11y() -> None:
@@ -21819,7 +21843,7 @@ def t190_shared_progress_owner_timeout_a11y() -> None:
         assert token in js, f"缺少共用进度返修接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'aria-live="polite"' in html and 'aria-atomic="true"' in html
-    assert "20261204a" in html
+    assert "20261204y" in html
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in (".sr-only", ".op-progress.op-fade-in",
                   ".op-progress.op-fade-in.op-shown",
@@ -21845,7 +21869,7 @@ def t191_late_response_and_scan_announce() -> None:
                   "aborted|terminated", "任务查询超时"):
         assert token in js, f"缺少迟到回包/扫描播报接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t192_starting_resume_busy_retry_scan_text() -> None:
@@ -21870,7 +21894,7 @@ def t192_starting_resume_busy_retry_scan_text() -> None:
                   "任务查询超时"):
         assert token in js, f"缺少启动重开/忙响应/扫描文案接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t193_import_start_failure_resume() -> None:
@@ -21888,7 +21912,7 @@ def t193_import_start_failure_resume() -> None:
                   "重新选择"):
         assert token in js, f"缺少导入启动失败收尾接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
 
 
 def t194_ingest_auto_png_setting() -> None:
@@ -23579,7 +23603,7 @@ def t194_ingest_auto_png_setting() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         _close_css = css.split(".lightbox-close {", 1)[1].split("}", 1)[0]
         assert "z-index: 20" in _close_css, "放大态 ✕ 必须压在图片容器之上才能一点就关"
-        assert "20261204a" in html
+        assert "20261204y" in html
     finally:
         for _d in dbs:
             try:
@@ -23881,7 +23905,7 @@ def t195_normalize_png_progress() -> None:
             (nr.returncode, nr.stdout, nr.stderr)
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
             encoding="utf-8")
-        assert "app.js?v=20261204a" in html and "style.css?v=20261204a" in html
+        assert "app.js?v=20261204y" in html and "style.css?v=20261204y" in html
     finally:
         cif.normalize_to_png = orig_norm
         ucfg.ingest_auto_png = patched
@@ -23908,7 +23932,7 @@ def t196_jpg_progress_ui() -> None:
         assert token in js, f"单张转 JPG 进度接线缺失: {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
-    assert "app.js?v=20261204a" in html and "style.css?v=20261204a" in html
+    assert "app.js?v=20261204y" in html and "style.css?v=20261204y" in html
 
     node_test = PROJECT_ROOT / "autotest" / "test_jpg_progress_ui.cjs"
     nr = _subprocess.run(
@@ -27285,6 +27309,7 @@ def t205_reverse_adopt_progress() -> None:
     """T205: 反搜收件箱「选中入库」共用进度 + 后台任务 (隔离数据)。
 
     覆盖: 扫描锁定范围/身份、普通成功、已登记重试身份核验、同路径替换、
+    同大小同 mtime 同文件号的内容改写、原图已入库后路径被替换、
     转换失败保原格式、登记失败、源文件占用不能移走、500 上限、
     同批接回/不同批 busy、旧接口字段兼容、前端静态接线与共用入口 Node 用例。
     """
@@ -27420,6 +27445,156 @@ def t205_reverse_adopt_progress() -> None:
         assert len(res["skipped"]) == 1 and "替换" in res["skipped"][0]["reason"], res
         assert (inp / "swap.png").is_file(), "替换后的文件必须保留"
         assert not (img / "#其他来源#" / "swap.png").exists()
+
+        # ④a 同大小、同 mtime、同文件号的内容改写: ChangeTime 必须识别为已变化
+        from io import BytesIO
+        from PIL import Image as _Image
+
+        def _png_bytes(color):
+            buf = BytesIO()
+            _Image.new("RGB", (8, 8), color).save(buf, "PNG")
+            return buf.getvalue()
+
+        same_old = _png_bytes((31, 41, 51))
+        same_new = _png_bytes((91, 101, 111))
+        _n = max(len(same_old), len(same_new))
+        same_old += b"\0" * (_n - len(same_old))
+        same_new += b"\0" * (_n - len(same_new))
+        same_path = inp / "swap_same.png"
+        same_path.write_bytes(same_old)
+        same_st = same_path.stat()
+
+        def _swap_same_hook(phase, info):
+            if phase == "scan":
+                with open(same_path, "wb") as fh:
+                    fh.write(same_new)
+                os.utime(same_path, ns=(same_st.st_atime_ns, same_st.st_mtime_ns))
+
+        ws._ADOPT_TASK_HOOK = _swap_same_hook
+        try:
+            task = _run(["swap_same.png"])
+        finally:
+            ws._ADOPT_TASK_HOOK = orig_hook
+        now_st = same_path.stat()
+        assert now_st.st_size == same_st.st_size, (now_st.st_size, same_st.st_size)
+        assert now_st.st_mtime_ns == same_st.st_mtime_ns, (
+            now_st.st_mtime_ns, same_st.st_mtime_ns)
+        assert now_st.st_ino == same_st.st_ino, (now_st.st_ino, same_st.st_ino)
+        assert same_path.read_bytes() == same_new
+        res = task["result"]
+        assert not res["imported"], res
+        assert len(res["skipped"]) == 1 and "替换" in res["skipped"][0]["reason"], res
+        assert same_path.is_file(), "同大小同时间改写后的新图必须保留"
+        assert not (img / "#其他来源#" / "swap_same.png").exists()
+
+        # ④d 原图已入库后同路径换成新图: 图库保留原图, 新图留在收件箱
+        _write_png(inp / "after.png", (61, 71, 81))
+        task = _run(["after.png"])
+        res = task["result"]
+        assert len(res["imported"]) == 1 and "after.png" in res["removed_rels"], res
+        lib_after = img / "#其他来源#" / "after.png"
+        lib_after_bytes = lib_after.read_bytes()
+        new_after = _png_bytes((121, 131, 141))
+        with open(inp / "after.png", "wb") as fh:
+            fh.write(new_after)
+        task = _run(["after.png"])
+        res = task["result"]
+        assert not res["imported"], res
+        assert len(res["skipped"]) == 1 and "同名" in res["skipped"][0]["reason"], res
+        assert res["source_kept"] == 1 and "after.png" in res["kept_rels"], res
+        assert "after.png" not in res["removed_rels"], res
+        assert (inp / "after.png").read_bytes() == new_after, "收件箱里的新图被误改/误删"
+        assert lib_after.read_bytes() == lib_after_bytes, "图库已入库的原图被替换"
+
+        # ④e 身份复核通过、复制开始前换内容: 只撤销本次副本, 新图留在收件箱
+        _write_png(inp / "precopy.png", (71, 81, 91))
+        pre_old = (inp / "precopy.png").read_bytes()
+        pre_st = (inp / "precopy.png").stat()
+        pre_new = _png_bytes((151, 161, 171))
+        with open(inp / "precopy.png", "rb") as fh:
+            orig_pre = fh.read()
+        _n = max(len(orig_pre), len(pre_new))
+        pre_new_pad = pre_new + b"\0" * (_n - len(pre_new))
+        pre_old_pad = orig_pre + b"\0" * (_n - len(orig_pre))
+        (inp / "precopy.png").write_bytes(pre_old_pad)
+        pre_st = (inp / "precopy.png").stat()
+
+        def _precopy_hook(phase, info):
+            if phase == "precopy" and info.get("rel") == "precopy.png":
+                with open(inp / "precopy.png", "wb") as fh:
+                    fh.write(pre_new_pad)
+                os.utime(inp / "precopy.png",
+                         ns=(pre_st.st_atime_ns, pre_st.st_mtime_ns))
+
+        ws._ADOPT_TASK_HOOK = _precopy_hook
+        try:
+            task = _run(["precopy.png"])
+        finally:
+            ws._ADOPT_TASK_HOOK = orig_hook
+        res = task["result"]
+        assert not res["imported"], res
+        assert len(res["skipped"]) == 1, res
+        assert "内容" in res["skipped"][0]["reason"], res["skipped"]
+        assert res["source_kept"] == 1 and "precopy.png" in res["kept_rels"], res
+        assert (inp / "precopy.png").read_bytes() == pre_new_pad, "收件箱新图必须保留"
+        assert not (img / "#其他来源#" / "precopy.png").exists()
+        tmp_root = img / "#其他来源#" / ".vixiq-adopt-tmp"
+        assert (not tmp_root.exists()) or not any(tmp_root.glob("**/*")), \
+            "未登记副本必须清理干净"
+
+        # ④f 复制出的临时副本被改动: 不登记、撤销副本、源图保留
+        _write_png(inp / "copy_race.png", (72, 82, 92))
+
+        def _postcopy_hook(phase, info):
+            if phase == "postcopy" and info.get("rel") == "copy_race.png":
+                with open(info["work"], "ab") as fh:
+                    fh.write(b"X")
+
+        ws._ADOPT_TASK_HOOK = _postcopy_hook
+        try:
+            task = _run(["copy_race.png"])
+        finally:
+            ws._ADOPT_TASK_HOOK = orig_hook
+        res = task["result"]
+        assert not res["imported"], res
+        assert len(res["skipped"]) == 1 and "复制期间" in res["skipped"][0]["reason"], res
+        assert res["source_kept"] == 1 and "copy_race.png" in res["kept_rels"], res
+        assert (inp / "copy_race.png").is_file()
+        assert not (img / "#其他来源#" / "copy_race.png").exists()
+
+        # ④g 无变更令牌 + 即将移源时改写: 图库保留旧图, 收件箱新图不被误删
+        _write_png(inp / "no_token.png", (73, 83, 93))
+        saved_token_fn = ws.file_change_token
+        nt_old = (inp / "no_token.png").read_bytes()
+        nt_st = (inp / "no_token.png").stat()
+        nt_new = _png_bytes((153, 163, 173))
+        _m = max(len(nt_old), len(nt_new))
+        nt_old_pad = nt_old + b"\0" * (_m - len(nt_old))
+        nt_new_pad = nt_new + b"\0" * (_m - len(nt_new))
+        (inp / "no_token.png").write_bytes(nt_old_pad)
+        nt_st = (inp / "no_token.png").stat()
+
+        def _preunlink_hook(phase, info):
+            if phase == "preunlink" and info.get("rel") == "no_token.png":
+                with open(inp / "no_token.png", "wb") as fh:
+                    fh.write(nt_new_pad)
+                os.utime(inp / "no_token.png",
+                         ns=(nt_st.st_atime_ns, nt_st.st_mtime_ns))
+
+        ws.file_change_token = lambda _p: ""       # 模拟令牌不可用
+        ws._ADOPT_TASK_HOOK = _preunlink_hook
+        try:
+            task = _run(["no_token.png"])
+        finally:
+            ws._ADOPT_TASK_HOOK = orig_hook
+            ws.file_change_token = saved_token_fn
+        res = task["result"]
+        assert len(res["imported"]) == 1, res
+        assert res["source_kept"] == 1 and "no_token.png" in res["kept_rels"], res
+        assert "no_token.png" not in res["removed_rels"], res
+        assert (inp / "no_token.png").read_bytes() == nt_new_pad, "新图被误删/误改"
+        assert (img / "#其他来源#" / "no_token.png").read_bytes() == nt_old_pad, \
+            "图库应保留扫描时确认的旧图"
 
         # ④b 登记返回时同路径被原子替换: 新图保留, 图库仍是原图, 不进 removed_rels
         _write_png(inp / "race.png", (12, 34, 56))
@@ -28114,7 +28289,8 @@ def t209_wallpaper_library_entries() -> None:
         ws.candidates_dir = lambda: wall
         ws._wallpaper_file = lambda: None
         try:
-            j = ws.create_app().test_client().get("/api/wallpaper/files").get_json()
+            client = ws.create_app().test_client()
+            j = client.get("/api/wallpaper/files").get_json()
             assert j["items"][0]["entry_id"] == "file:crop.jpg", j["items"]
             lib = {x["rel"]: x for x in j["library_items"]}
             assert "作者A_201/same.png" in lib, sorted(lib)
@@ -28125,7 +28301,11 @@ def t209_wallpaper_library_entries() -> None:
             assert a["labels"] == ["待整理"], a
             assert lib["作者D_204/orig.png"]["is_r18"] == 1, lib["作者D_204/orig.png"]
             assert "作者C_203/gone.png" not in lib, sorted(lib)
+            # 默认无参数保持旧契约: library_items=可浏览, library_entries=全部引用
             entries = j["library_entries"]
+            j_compact = client.get("/api/wallpaper/files?compact=1").get_json()
+            assert len(j_compact["library_items"]) == len(entries), j_compact["library_items"]
+            assert "library_entries" not in j_compact, j_compact.keys()
             miss = [x for x in entries if x["source_artwork_id"] == "203"]
             assert len(miss) == 1 and miss[0]["source_status"] == "missing", miss
             out = [x for x in entries if x["source_status"] == "outside"]
@@ -28137,9 +28317,11 @@ def t209_wallpaper_library_entries() -> None:
             ws.candidates_dir, ws._wallpaper_file = orig_cd, orig_cf
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204a" in html
+    assert "20261204y" in html
     appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "let WF_SCOPE = 'library'" in appjs, "壁纸库应默认浏览壁纸库"
+    walljs = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
+    assert "/api/wallpaper/files?compact=1" in walljs, "壁纸页应显式请求精简响应"
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
     for token in ("backfill_library_wallpaper_entries", "list_library_wallpaper_entries",
                   "library_entries", "entry_id", "source_status"):
@@ -28216,7 +28398,7 @@ def t211_wallpaper_owner_links() -> None:
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     for token in ('id="wf-artwork-tag-filter"', 'id="wf-artwork-tag-field"',
                   'id="wf-group-filtered"', 'id="wf-group-filtered-count"',
-                  "20261204a"):
+                  "20261204y"):
         assert token in html, f"缺少壁纸归属筛选结构 {token}"
     js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
         encoding="utf-8")
@@ -28292,6 +28474,107 @@ console.log(JSON.stringify(out));
     assert data["searchSourceAuthor"] == ["lib-cleared.png"], data
     assert data["countTag"] == 1, data
     assert data["tagGroup"] == ["lib-owned.png"], data
+
+
+def t212_safemode_wallpaper_guard() -> None:
+    """T212: 壁纸安全模式分级聚合。
+
+    实体壁纸/图库原图/当前桌面/两处回收站都按「来源 + 当前归属 + MD5 全部命中」
+    合成; 人工重归属/解除/同名替换不能把受限图放行; NULL 保持未知。
+    前端未确认/读取失败按开启保护, 当前桌面未知不给真实图。
+    """
+    import subprocess as _subprocess
+    import tempfile
+
+    app_js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("let safemode = true", "_safemodeSeq", "next = true",
+                  "function wallGuardRating", "safeThumb(f.thumb, { is_r18: r18 })"):
+        assert token in app_js, f"缺少安全模式前端接线 {token}"
+    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    for token in ("md5_rating_map", "combine_ratings", "source_artwork_id"):
+        assert token in srv, f"缺少安全模式后端接线 {token}"
+    trace = (PROJECT_ROOT / "core" / "wallpaper_trace.py").read_text(encoding="utf-8")
+    for token in ("def combine_ratings", "def md5_rating_map",
+                  "def page_rows_by_rel", "info[\"is_r18\"] = combine_ratings"):
+        assert token in trace, f"缺少安全模式分级聚合 {token}"
+    script = PROJECT_ROOT / "autotest" / "check_safemode_wallpaper.py"
+    assert script.is_file(), f"缺少壁纸安全模式验收脚本: {script}"
+    scratch = tempfile.gettempdir()
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)
+    r = _subprocess.run([sys.executable, str(script)], capture_output=True,
+                        encoding="utf-8", timeout=180, cwd=str(PROJECT_ROOT), env=env)
+    assert r.returncode == 0, (
+        r.returncode, (r.stdout or "")[-6000:], (r.stderr or "")[-3000:])
+    assert "RESULT: ALL PASS" in (r.stdout or ""), (r.stdout or "")[-4000:]
+
+
+def t213_gallery_select_all_shared() -> None:
+    """T213: 图库全选与壁纸管理共用同一套三态方框。
+
+    空选空框、部分横杠、全选对勾; 全选时文案为「取消全选」; 用现有选区
+    状态驱动 aria-pressed, 保留分页/筛选/取消选择接线。
+    """
+    html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    for token in ('id="lib-sel-all"', 'class="wf-select-box"',
+                  'id="lib-sel-all-text"', "lib-select-all"):
+        assert token in html, f"缺少图库全选共用结构 {token}"
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("selAllBtn.classList.toggle('is-partial'",
+                  "aria-pressed', fully ? 'true' : partly ? 'mixed' : 'false'",
+                  "fully ? '取消全选' : '全选'",
+                  "libSelected.clear()"):
+        assert token in js, f"缺少图库全选三态接线 {token}"
+    css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    for token in (".wf-select-box {", ".lib-select-all[aria-pressed=\"true\"] .wf-select-box",
+                  ".lib-select-all.is-partial .wf-select-box::after",
+                  ".lib-select-all {", "width: 16px; height: 16px"):
+        assert token in css, f"缺少图库全选共用样式 {token}"
+
+
+def t214_author_management() -> None:
+    """T214: 作者关注状态与批量操作。
+
+    - 关注状态按 pixiv 账号 + 作者 ID 持久化, 换账号不串用;
+    - 作者页勾选/操作菜单/批量关注/并集查看/删除保护/添加作者接线;
+    - 后端删除作者不删图片与作品, 有依赖时跳过。
+    """
+    import subprocess as _subprocess
+    import tempfile
+
+    html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    for token in ('data-au-act="follow"', 'data-au-act="unfollow"',
+                  'data-au-act="view-library"', 'data-au-act="delete"',
+                  'data-au-act="refresh-all"', 'data-au-act="refresh-all-follow"',
+                  'data-au-act="add"', 'id="authors-actions"',
+                  'id="authors-sel-info"', 'id="authors-sel-count"',
+                  'id="authors-sel-clear"', 'aria-label="作者操作"'):
+        assert token in html, f"缺少作者操作结构 {token}"
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("AUTHORS_SEL", "AUTHORS_FOLLOW", "hydrateAuthorFollowStates",
+                  "authorsBatchFollow", "authorsDeleteSelected",
+                  "authorsRefreshAllFollow", "authorsOpenAdd", "authorsRunAction",
+                  "libFilterByAuthors", "authorFollowHtml", "待核对",
+                  "查看库内该作者的图片", "作者对账台",
+                  "左右各选相同数量的条目，按选中顺序一一匹配。",
+                  "先选左侧图片，再选右侧作品。选中多张时，按顺序加入该作品的连续页。",
+                  "重新加载作品", "清除选择"):
+        assert token in js, f"缺少作者管理接线/文案 {token}"
+    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    for token in ("author_follow_state", "api_authors_follow_state",
+                  "author-follow-targets", "author-delete", "author-add",
+                  "author_ids"):
+        assert token in srv, f"缺少作者管理后端接线 {token}"
+    store = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
+    assert "author_ids" in store, "图库并集作者筛选未接入 store"
+    script = PROJECT_ROOT / "autotest" / "check_author_follow_and_ops.py"
+    assert script.is_file(), f"缺少作者管理验收脚本: {script}"
+    scratch = tempfile.gettempdir()
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)
+    r = _subprocess.run([sys.executable, str(script)], capture_output=True,
+                        encoding="utf-8", timeout=180, cwd=str(PROJECT_ROOT), env=env)
+    assert r.returncode == 0, (
+        r.returncode, (r.stdout or "")[-6000:], (r.stderr or "")[-3000:])
+    assert "RESULT: ALL PASS" in (r.stdout or ""), (r.stdout or "")[-4000:]
 
 
 if __name__ == "__main__":

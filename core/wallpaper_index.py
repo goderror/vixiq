@@ -25,6 +25,7 @@ from pathlib import Path
 
 from core.wallpaper_trace import (
     WALL_ORB_MIN,
+    file_change_token,
     library_md5_index,
     md5_cached,
     wallpaper_folder_images,
@@ -118,10 +119,13 @@ def scan_wall_dir(db_factory, wall_dir, img_root: "Path | None" = None,
             except OSError:
                 continue
             old = prev.get(f.name)
+            change = file_change_token(f)
             unchanged = bool(
                 old and Path(old.get("dir") or "").resolve() == wall_dir.resolve()
                 and int(old.get("size") or 0) == st.st_size
-                and abs(float(old.get("mtime") or 0) - st.st_mtime) < 1.0)
+                and abs(float(old.get("mtime") or 0) - st.st_mtime) < 1.0
+                and old.get("change_token")
+                and str(old.get("change_token")) == change)
             has_owner = bool(old and str(old.get("artwork_id") or "").strip())
             manual = bool(old and old.get("match_kind") == "manual")
             if unchanged and manual:
@@ -142,22 +146,32 @@ def scan_wall_dir(db_factory, wall_dir, img_root: "Path | None" = None,
 
             h = md5_cached(f)
             aid, pn, kind, conf = "", None, "", 0.0
+            src_aid, src_pn = None, None
             hit = md5_index.get(h) if h else None
             if manual and old.get("md5") and old["md5"] == h:
                 aid, pn, kind, conf = old.get("artwork_id"), old.get("page_num"), "manual", 1.0
+                # 人工归属不是可核实的来源: 老记录没有来源列时保持 NULL,
+                # 不能把手工归属回填成「真实来源」; 已有自动来源继续保留。
+                src_aid = old.get("source_artwork_id")
+                src_pn = old.get("source_page_num")
             elif hit:
                 aid, pn, kind, conf = hit["artwork_id"], hit["page_num"], "md5", 1.0
+                src_aid, src_pn = aid, pn
             else:
                 m = _ID_RE.search(f.name)
                 if m and m.group(1) in aid_set:
                     aid, pn, kind, conf = m.group(1), page_from_name(f.name), "name", 0.9
+                    src_aid, src_pn = aid, pn
             try:
                 wh = wallpaper_size(f)
             except Exception:
                 wh = (0, 0)
             rec = {"file_name": f.name, "dir": str(wall_dir), "mtime": st.st_mtime,
                    "size": st.st_size, "md5": h, "width": wh[0], "height": wh[1],
+                   "change_token": change,
                    "artwork_id": aid or None, "page_num": pn,
+                   "source_artwork_id": src_aid or None,
+                   "source_page_num": src_pn,
                    "match_kind": kind, "confidence": conf, "scanned_at": now_txt}
             keep.append(rec)
             if pn is None and kind != "manual" and deep and orb_fn is not None:
@@ -193,6 +207,8 @@ def scan_wall_dir(db_factory, wall_dir, img_root: "Path | None" = None,
                     continue  # 已知作品但未知图片时，不用别的作品的相似图补页号。
                 rec["artwork_id"] = hp[0]
                 rec["page_num"] = hp[1]
+                rec["source_artwork_id"] = hp[0]
+                rec["source_page_num"] = hp[1]
                 rec["match_kind"] = "visual"
                 rec["confidence"] = round(score, 3)
 
@@ -202,16 +218,24 @@ def scan_wall_dir(db_factory, wall_dir, img_root: "Path | None" = None,
         with db.conn:
             db.conn.executemany(
                 "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
-                "artwork_id, page_num, match_kind, confidence, scanned_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "change_token, artwork_id, page_num, source_artwork_id, source_page_num, "
+                "match_kind, confidence, scanned_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
                 "size=excluded.size, md5=excluded.md5, width=excluded.width, "
-                "height=excluded.height, artwork_id=excluded.artwork_id, "
-                "page_num=excluded.page_num, match_kind=excluded.match_kind, "
+                "height=excluded.height, change_token=excluded.change_token, "
+                "artwork_id=excluded.artwork_id, "
+                "page_num=excluded.page_num, "
+                "source_artwork_id=excluded.source_artwork_id, "
+                "source_page_num=excluded.source_page_num, "
+                "match_kind=excluded.match_kind, "
                 "confidence=excluded.confidence, scanned_at=excluded.scanned_at",
                 [(r["file_name"], r["dir"], r["mtime"], r["size"], r["md5"],
-                  r["width"], r["height"], r["artwork_id"], r["page_num"],
-                  r["match_kind"], r["confidence"], r["scanned_at"]) for r in keep])
+                  r["width"], r["height"], r.get("change_token"),
+                  r["artwork_id"], r["page_num"],
+                  r.get("source_artwork_id"), r.get("source_page_num"),
+                  r.get("match_kind"), r.get("confidence"), r.get("scanned_at"))
+                 for r in keep])
             if gone:
                 db.conn.executemany(
                     "DELETE FROM wallpaper_files WHERE file_name=?",
@@ -236,7 +260,9 @@ def list_wall_files(db_factory) -> "list[dict]":
     with db_factory() as db:
         rows = db.conn.execute(
             "SELECT wf.file_name, wf.dir, wf.mtime, wf.size, wf.md5, wf.width, wf.height, "
-            "       wf.artwork_id, wf.page_num, wf.match_kind, wf.confidence, wf.scanned_at, "
+            "       wf.change_token, wf.artwork_id, wf.page_num, "
+            "       wf.source_artwork_id, wf.source_page_num, "
+            "       wf.match_kind, wf.confidence, wf.scanned_at, "
             "       wf.favorite, wf.labels_json, wf.group_id, g.name AS group_name, a.source, a.source_url, "
             "       a.title AS title, a.is_r18 AS is_r18, "
             "       COALESCE(au.name, a.author_id, '') AS author_name "
@@ -344,15 +370,16 @@ def upsert_wall_file(db, wall_dir, path: Path, artwork_id: str, page_num: "int |
     with db.conn:
         db.conn.execute(
             "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
-            "artwork_id, page_num, match_kind, confidence, scanned_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+            "change_token, artwork_id, page_num, match_kind, confidence, scanned_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
             "size=excluded.size, md5=excluded.md5, width=excluded.width, "
-            "height=excluded.height, artwork_id=excluded.artwork_id, "
+            "height=excluded.height, change_token=excluded.change_token, "
+            "artwork_id=excluded.artwork_id, "
             "page_num=excluded.page_num, match_kind=excluded.match_kind, "
             "confidence=excluded.confidence, scanned_at=excluded.scanned_at",
             (p.name, str(wall_dir), st.st_mtime, st.st_size, md5_cached(p),
-             wh[0], wh[1], str(artwork_id), page_num, match_kind,
+             wh[0], wh[1], file_change_token(p), str(artwork_id), page_num, match_kind,
              float(confidence), now_txt))
 
 

@@ -1557,6 +1557,24 @@ class PixivDatabase:
                 (old_dir + "/", new_dir + "/", old_dir + "/%"))
             return cur.rowcount or 0
 
+    def set_author_follow_state(self, account_id: str, author_id: str,
+                                followed: bool) -> None:
+        """按 pixiv 账号缓存作者关注状态 (立即提交, 不在请求里持写锁)。"""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO author_follow_state(account_id, author_id, followed, checked_at) "
+                "VALUES(?,?,?,datetime('now')) "
+                "ON CONFLICT(account_id, author_id) DO UPDATE SET "
+                "followed=excluded.followed, checked_at=excluded.checked_at",
+                (str(account_id), str(author_id), 1 if followed else 0))
+
+    def delete_author_row(self, author_id: str) -> None:
+        """只删作者记录与关注缓存, 不碰作品/图片/壁纸引用 (调用方先查依赖)。"""
+        with self.conn:
+            self.conn.execute("DELETE FROM authors WHERE author_id=?", (str(author_id),))
+            self.conn.execute("DELETE FROM author_follow_state WHERE author_id=?",
+                              (str(author_id),))
+
     def set_author_status(self, author_id: str, status: str) -> None:
         """更新作者存续状态 ('alive' 活跃中 / 'gone' 已注销), **立即提交**。
 
@@ -2921,6 +2939,7 @@ class PixivDatabase:
     def list_artworks(self, *, q: str = '', illust_type=None, is_r18=None,
                       ai: "str | None" = None,
                       author_id: "str | None" = None, tag: "str | None" = None,
+                      author_ids: "list[str] | None" = None,
                       tag_category: "str | None" = None,
                       missing: bool = False, sort: str = 'date',
                       order: str = 'desc', limit: int = 200,
@@ -2970,6 +2989,13 @@ class PixivDatabase:
         if author_id:
             where.append("a.author_id = ?")
             params.append(str(author_id))
+        elif author_ids:
+            ids = [str(x) for x in author_ids if str(x).strip()]
+            if ids:
+                where.append(f"a.author_id IN ({','.join('?' * len(ids))})")
+                params += ids
+            else:
+                where.append("1=0")
         if tag:
             where.append("tg.tag_name = ?")
             params.append(str(tag))
@@ -3046,6 +3072,7 @@ class PixivDatabase:
     def count_artworks_filtered(self, *, q: str = '', illust_type=None, is_r18=None,
                                 ai: "str | None" = None,
                                 author_id: "str | None" = None, tag: "str | None" = None,
+                                author_ids: "list[str] | None" = None,
                               tag_category: "str | None" = None,
                                 missing: bool = False,
                                 file_missing_ids: "set | list | None" = None,
@@ -3086,6 +3113,13 @@ class PixivDatabase:
         if author_id:
             where.append("a.author_id = ?")
             params.append(str(author_id))
+        elif author_ids:
+            ids = [str(x) for x in author_ids if str(x).strip()]
+            if ids:
+                where.append(f"a.author_id IN ({','.join('?' * len(ids))})")
+                params += ids
+            else:
+                where.append("1=0")
         if tag:
             where.append("tg.tag_name = ?")
             params.append(str(tag))
@@ -3167,6 +3201,7 @@ class PixivDatabase:
     def list_images(self, *, q: str = '', illust_type=None, is_r18=None,
                     ai: "str | None" = None,
                     author_id: "str | None" = None, tag: "str | None" = None,
+                    author_ids: "list[str] | None" = None,
                               tag_category: "str | None" = None,
                     missing: bool = False, sort: str = 'date', order: str = 'desc',
                     limit: int = 200, offset: int = 0,
@@ -3210,6 +3245,13 @@ class PixivDatabase:
         if author_id:
             where.append("a.author_id = ?")
             params.append(str(author_id))
+        elif author_ids:
+            ids = [str(x) for x in author_ids if str(x).strip()]
+            if ids:
+                where.append(f"a.author_id IN ({','.join('?' * len(ids))})")
+                params += ids
+            else:
+                where.append("1=0")
         if tag:
             where.append("tg.tag_name = ?")
             params.append(str(tag))
@@ -3285,6 +3327,7 @@ class PixivDatabase:
     def count_images_filtered(self, *, q: str = '', illust_type=None, is_r18=None,
                               ai: "str | None" = None,
                               author_id: "str | None" = None, tag: "str | None" = None,
+                              author_ids: "list[str] | None" = None,
                               tag_category: "str | None" = None,
                               missing: bool = False, deleted: bool = False,
                               author_status: "str | None" = None,
@@ -3324,6 +3367,13 @@ class PixivDatabase:
         if author_id:
             where.append("a.author_id = ?")
             params.append(str(author_id))
+        elif author_ids:
+            ids = [str(x) for x in author_ids if str(x).strip()]
+            if ids:
+                where.append(f"a.author_id IN ({','.join('?' * len(ids))})")
+                params += ids
+            else:
+                where.append("1=0")
         if tag:
             where.append("tg.tag_name = ?")
             params.append(str(tag))
@@ -4494,6 +4544,27 @@ class PixivDatabase:
         if not include_trashed:
             sql += " WHERE trashed_at IS NULL"
         return {str(r[0]) for r in self.conn.execute(sql).fetchall()}
+
+    def update_wallpaper_file_identities(self, updates: "list[tuple]") -> int:
+        """按行快照条件更新壁纸索引身份列 (后台旧索引核验用), 返回实际更新行数。
+
+        updates: [(new_dir, mtime, size, md5, change_token, file_name,
+                   old_dir, old_mtime, old_size, old_md5, old_token), ...]
+        当前行与快照任一字段不一致时不更新 —— 核验期间被其它操作更新、删除或
+        重新登记的行不能被后台结果覆盖。
+        """
+        done = 0
+        with self.conn:
+            for (new_dir, mtime, size, md5, token, name,
+                 old_dir, old_mtime, old_size, old_md5, old_token) in updates:
+                cur = self.conn.execute(
+                    "UPDATE wallpaper_files SET dir=?, mtime=?, size=?, md5=?, "
+                    "change_token=? WHERE file_name=? AND dir=? AND mtime=? "
+                    "AND size=? AND IFNULL(md5,'')=? AND IFNULL(change_token,'')=?",
+                    (new_dir, mtime, size, md5, token, name, old_dir,
+                     old_mtime, old_size, old_md5, old_token))
+                done += cur.rowcount
+        return done
 
     def add_wallpapers(self, items: "list[dict]") -> dict:
         """批量登记壁纸。**幂等**: 文件名已登记 (且未标记) 的跳过, 不重复插入。

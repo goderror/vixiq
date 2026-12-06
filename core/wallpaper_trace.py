@@ -22,11 +22,16 @@
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import random
 import re
 import threading
+try:                      # 仅 Windows 有 wintypes; 其他平台保持 None, 令牌返回空串
+    from ctypes import wintypes
+except Exception:         # pragma: no cover
+    wintypes = None
 from pathlib import Path
 from urllib.parse import quote
 
@@ -254,15 +259,96 @@ WALL_MD5_CACHE: "dict[str, str]" = {}
 WALL_MD5_LOCK = threading.Lock()
 # 副本扫描的失败明细上限; 总数另记 failed, 不能让界面把 20 当成失败总数
 WALL_DUPES_MAX_ERRORS = 20
+_FILE_CHANGE_STATE = {"k32": None, "struct": None}
+
+
+# FSCTL_READ_FILE_USN_DATA: 取该文件对象的 USN (更新序列号)。USN 是卷级单调递增的
+# 变更计数, 每次写入都会推进; ChangeTime 只有 100ns 粒度, 紧邻的两次写会撞同值,
+# 而 USN 不会。两者组合才足以证明「内容仍是扫描时那一版」。
+_FSCTL_READ_FILE_USN_DATA = 0x000900EB
+_USN_RECORD_MIN = 32
+_USN_OFFSET = 24
+
+
+def file_change_token(p: Path) -> str:
+    """Windows 文件的变更令牌: ``ChangeTime:USN``。
+
+    mtime / size / st_ctime 都能在等长原地改写后被还原; ChangeTime 会更新但同刻可能
+    碰撞, 所以再叠加同一句柄上读到的 USN —— 只要发生过写入, USN 必然推进。
+    任一凭据拿不到时返回空串, 上层必须按「无法证明未变」处理 (不命中缓存/不放行)。
+    """
+    if os.name != "nt" or wintypes is None:
+        return ""
+    try:
+        import struct
+        state = _FILE_CHANGE_STATE
+        if state["k32"] is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.restype = wintypes.HANDLE
+            k32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+            k32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+            k32.GetFileInformationByHandleEx.argtypes = [
+                wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+            k32.DeviceIoControl.restype = wintypes.BOOL
+            k32.DeviceIoControl.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                wintypes.LPVOID]
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+            class _FILE_BASIC_INFO(ctypes.Structure):
+                _fields_ = [
+                    ("CreationTime", ctypes.c_longlong),
+                    ("LastAccessTime", ctypes.c_longlong),
+                    ("LastWriteTime", ctypes.c_longlong),
+                    ("ChangeTime", ctypes.c_longlong),
+                    ("FileAttributes", wintypes.DWORD),
+                ]
+
+            state["k32"] = k32
+            state["struct"] = _FILE_BASIC_INFO
+        k32 = state["k32"]
+        h = k32.CreateFileW(
+            str(p), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x02000000, None)
+        if not h or h == ctypes.c_void_p(-1).value:
+            return ""
+        try:
+            info = state["struct"]()
+            ok = k32.GetFileInformationByHandleEx(
+                h, 0, ctypes.byref(info), ctypes.sizeof(info))
+            if not ok:
+                return ""
+            buf = ctypes.create_string_buffer(256)
+            returned = wintypes.DWORD(0)
+            ok_usn = k32.DeviceIoControl(
+                h, _FSCTL_READ_FILE_USN_DATA, None, 0, buf, 256,
+                ctypes.byref(returned), None)
+            if not ok_usn or returned.value < _USN_RECORD_MIN:
+                return ""      # 拿不到 USN 就无法排除同刻碰撞 → 视为不可证明
+            usn = struct.unpack_from("<q", buf.raw, _USN_OFFSET)[0]
+            return f"{int(info.ChangeTime)}:{int(usn)}"
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return ""
 
 
 def md5_cached(p: Path) -> str:
-    """带缓存的:func:`file_md5` (键 = 路径+mtime+字节数, 内容变了必然重算)。"""
+    """带缓存的:func:`file_md5`。
+
+    键 = 路径 + mtime + 字节数 + ``ChangeTime:USN``。前三项可被等长改写还原,
+    后两项任一变化都必然重算; 令牌不可得时完全不走缓存 (宁可多算一次 MD5)。
+    """
     try:
         st = p.stat()
     except OSError:
         return ""
-    key = f"{p}|{st.st_mtime_ns}|{st.st_size}"
+    token = file_change_token(p)
+    if not token:
+        return file_md5(p)     # 无可靠变更凭据: 不读缓存, 直接核验当前内容
+    key = f"{p}|{st.st_mtime_ns}|{st.st_size}|{token}"
     with WALL_MD5_LOCK:
         hit = WALL_MD5_CACHE.get(key)
     if hit is not None:
@@ -303,6 +389,94 @@ def library_md5_index(db) -> dict:
             "title": r["title"] or "",
             "author_name": r["aname"] or "",
         }
+    return out
+
+
+def combine_ratings(values) -> "int | None":
+    """把多条可靠分级合成一个安全判定: 任一条 R18 → R18; 全普通 → 普通; 其余未知。
+
+    「未知」包括分级为 NULL、来源缺作品行, 以及同一内容多个来源给出不同分级。
+    安全模式只认 0 为可放行, 所以冲突/未知都会继续保持遮挡。
+    """
+    vals = list(values)
+    if any(v == 1 for v in vals):
+        return 1
+    if vals and all(v == 0 for v in vals):
+        return 0
+    return None
+
+
+def md5_rating_map(db, md5s) -> "dict[str, list]":
+    """md5 → 图库中**所有**同内容页的分级 (作品缺失或分级 NULL 记 None)。
+
+    不能只取第一条命中: 同一字节可能在 R18 与普通作品里各有一份,
+    任一条受限命中都必须让安全模式继续遮挡。
+    """
+    vals = sorted({str(m or "").strip().lower() for m in (md5s or [])
+                   if str(m or "").strip()})
+    out: "dict[str, list]" = {}
+    conn = getattr(db, "conn", db)
+    for i in range(0, len(vals), 400):
+        chunk = vals[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        try:
+            rows = conn.execute(
+                f"SELECT LOWER(p.md5) AS md5, a.is_r18 AS is_r18, "
+                f"       CASE WHEN p.trashed_at IS NULL "
+                f"                  AND a.deleted_at IS NULL "
+                f"                  AND a.artwork_id IS NOT NULL "
+                f"            THEN 1 ELSE 0 END AS reliable "
+                f"  FROM pages p LEFT JOIN artworks a "
+                f"    ON a.artwork_id = p.artwork_id "
+                f" WHERE LOWER(p.md5) IN ({ph})", chunk).fetchall()
+        except Exception:
+            continue
+        for r in rows:
+            m = str(r["md5"] or "").strip().lower()
+            if not m:
+                continue
+            out.setdefault(m, []).append(
+                1 if (r["reliable"] and r["is_r18"] == 1)
+                else 0 if (r["reliable"] and r["is_r18"] == 0)
+                else None)
+    return out
+
+
+def page_rows_by_rel(db, rels) -> "dict[str, list[dict]]":
+    """图库相对路径 → 指向该路径的所有页 (含登记 md5 与作品分级)。"""
+    vals = sorted({str(r or "").replace("\\", "/").strip("/").lower()
+                   for r in (rels or []) if str(r or "").strip()})
+    out: "dict[str, list[dict]]" = {}
+    conn = getattr(db, "conn", db)
+    for i in range(0, len(vals), 400):
+        chunk = vals[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        try:
+            rows = conn.execute(
+                f"SELECT LOWER(REPLACE(p.local_path, char(92), '/')) AS rel, "
+                f"       p.artwork_id, p.page_num, p.md5, a.is_r18, "
+                f"       CASE WHEN p.trashed_at IS NULL "
+                f"                  AND a.deleted_at IS NULL "
+                f"                  AND a.artwork_id IS NOT NULL "
+                f"            THEN 1 ELSE 0 END AS reliable "
+                f"  FROM pages p LEFT JOIN artworks a "
+                f"    ON a.artwork_id = p.artwork_id "
+                f" WHERE LOWER(REPLACE(p.local_path, char(92), '/')) IN ({ph})",
+                chunk).fetchall()
+        except Exception:
+            continue
+        for r in rows:
+            key = str(r["rel"] or "").strip("/")
+            if not key:
+                continue
+            out.setdefault(key, []).append({
+                "artwork_id": str(r["artwork_id"] or ""),
+                "page_num": r["page_num"],
+                "md5": str(r["md5"] or "").strip().lower(),
+                "reliable": bool(r["reliable"]),
+                "rating": (None if not r["reliable"] or r["is_r18"] is None
+                           else int(r["is_r18"])),
+            })
     return out
 
 
@@ -445,7 +619,9 @@ def img_v(abs_path: Path) -> str:
         st = abs_path.stat()
     except OSError:
         return ""
-    return f"{st.st_mtime_ns}-{st.st_size}"
+    # ChangeTime 也进令牌: 等长原地改写且 mtime/大小被还原时, URL 仍会变化,
+    # 浏览器和缩略图磁盘缓存都不会继续拿旧图。
+    return f"{st.st_mtime_ns}-{st.st_size}-{file_change_token(abs_path)}"
 
 
 def local_img_url(rel: str, img_root: "Path | None", thumb: bool = True) -> str:
@@ -492,7 +668,8 @@ def _wall_artwork(db, aid: str, img_root: Path, img_url_fn=local_img_url) -> "di
         "author_id": author_id,
         "author_name": (au["name"] if au else "") or author_id,
         "author_avatar": (au["avatar_url"] if au else "") or "",
-        "is_r18": int(a.get("is_r18") or 0),
+        "is_r18": (None if a.get("is_r18") is None
+                   else int(a.get("is_r18"))),
         "illust_type": int(a.get("illust_type") or 0),
         "total_pages": a.get("total_pages"),
         "trashed": 1 if a.get("trashed_at") else 0,
@@ -599,7 +776,8 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
         st = f.stat()
     except OSError:
         return _no_wallpaper("壁纸文件已读不到")
-    fkey = f"{f}|{st.st_mtime_ns}-{st.st_size}"
+    change_token = file_change_token(f)
+    fkey = f"{f}|{st.st_mtime_ns}-{st.st_size}-{change_token}"
     with WALL_DEEP_LOCK:
         cached_deep = WALL_DEEP_CACHE.get(fkey)
     deep = deep or cached_deep is not None      # 算过一次就一直沿用, 界面不来回跳
@@ -631,6 +809,8 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
             # 纳秒整数超过 JS 安全整数上限 (2^53): 必须用字符串跨 JSON,
             # 否则浏览器回送时会被舍入, 未变化的文件也会被误判 (2026-11-29 P0-1)。
             "mtime_ns": str(int(st.st_mtime_ns)),
+            # 判级时读到的变更令牌: 调用方发图/放行前可用它复核内容仍是这一版
+            "change_token": change_token,
             # 文件对象身份 (卷+索引): 换图/回收确认时用来发现「同路径同时间但对象已换」
             "file_id": f"{int(getattr(st, 'st_dev', 0) or 0)}:"
                        f"{int(getattr(st, 'st_ino', 0) or 0)}",
@@ -641,8 +821,9 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
             # 回收确认要绑定「确认时的实际配置目录」; 留空表示当前不可回收。
             "wall_dir": str(_recycle_dir) if _dir_state == "ok" and _recycle_dir else "",
             "rel": rel,
+            # wp=1: 壁纸发图入口, 安全模式下按实际字节核验后再发
             "thumb": (f"/api/local-img?p={quote(thumb_p)}"
-                      f"&root={'img' if in_lib else 'wall'}&thumb=1"
+                      f"&root={'img' if in_lib else 'wall'}&thumb=1&wp=1"
                       f"&v={st.st_mtime_ns}-{st.st_size}"),
         },
         "match": {"kind": "none", "confidence": 0.0, "rel": "",
@@ -674,14 +855,39 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
         "reason": _switch_reason,
     }
     aid = orb_rel = ""
+    # 安全兜底分级: 以当前文件字节命中图库的全部页 + 路径登记共同判定。
+    # 文件名里的作品 ID / ORB 只是线索, 不能单独把「未知」放行成普通。
+    content_md5 = md5_cached(f)
+    ratings: "list" = []
     if in_lib:
         info["match"].update(kind="library", confidence=1.0, rel=rel, exact=True)
 
     # ── 第一段 (需要 DB): 三条秒回的路 —— 文件在库内 / MD5 字节一致 / 文件名作品ID ──
     with factory() as db:
+        md5_hits = md5_rating_map(db.conn, [content_md5]).get(content_md5, [])
+        ratings.extend(md5_hits)
+        if rel:
+            rel_rows = page_rows_by_rel(db.conn, [rel]).get(
+                rel.replace("\\", "/").strip("/").lower()) or []
+            usable = [x for x in rel_rows if x.get("reliable")]
+            conflict = len(usable) > 1
+            has_r18 = any(x.get("rating") == 1 for x in usable)
+            # 空 MD5 的旧登记只能当线索: 同路径 + 同大小/时间不能证明内容未变。
+            md5_ok = bool(usable) and not conflict and all(
+                x.get("md5") and x["md5"] == content_md5 for x in usable)
+            if conflict:
+                ratings = [None]           # 同一路径多个有效登记 = 归属冲突
+            elif has_r18:
+                ratings.append(1)          # 已确认受限来源: 身份未知也保守遮挡
+            elif usable and not md5_ok:
+                if not md5_hits:
+                    ratings.append(None)   # 空 MD5 / 内容不一致: 身份未知
+            elif md5_ok:
+                ratings.extend(x["rating"] for x in usable)
+            elif rel_rows and not md5_hits:
+                ratings.append(None)       # 只有回收站/已失效登记
         if not rel:
-            md5 = file_md5(f)
-            row = db.find_page_by_md5(md5) if md5 else None
+            row = db.find_page_by_md5(content_md5) if content_md5 else None
             if row:
                 rel = str(row.get("local_path") or "").replace("\\", "/")
                 info["match"].update(kind="md5", confidence=1.0, rel=rel,
@@ -745,6 +951,14 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
                     info["match"]["page_num"] = row["page_num"]
             if aid:
                 info["artwork"] = _wall_artwork(db, aid, img_root, img_url_fn)
+                # 只有可核实的匹配 (库内路径/字节一致) 才把作品分级纳入判定;
+                # 文件名作品 ID、ORB 相似图只是线索, 不能单独放行普通分级。
+                if str(info["match"].get("kind") or "") in ("library", "md5"):
+                    ar = db.conn.execute(
+                        "SELECT is_r18 FROM artworks WHERE artwork_id=? "
+                        "AND deleted_at IS NULL", (aid,)).fetchone()
+                    ratings.append(None if ar is None or ar["is_r18"] is None
+                                  else int(ar["is_r18"]))
 
     # ── 收尾 (纯算术): 形态差异 + 库内有没有更高清 ──
     art = info["artwork"]
@@ -772,5 +986,6 @@ def trace_current_wallpaper(*, deep: bool = False, wall_path=_UNSET, db_factory=
         if best:
             best["biggest"] = 1
             info["bigger"] = 1 if best["width"] * best["height"] > ww * wh else 0
+    info["is_r18"] = combine_ratings(ratings)
     info["summary"] = build_summary(info)
     return info

@@ -95,6 +95,7 @@ def run() -> None:
         j = client.get("/api/wallpaper/files").get_json()
         assert j["ok"] is True, j
         items = {x["name"]: x for x in j["items"]}
+        # 默认无参数保持旧契约: library_entries 含全部引用条目
         libs = {x["source_artwork_id"]: x for x in j["library_entries"]}
         assert set(items) == {"owned.jpg", "orphan.jpg", "trashed.jpg"}, sorted(items)
         assert set(libs) == {"201", "202", "203", "204"}, sorted(libs)

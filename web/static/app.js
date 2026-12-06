@@ -194,9 +194,11 @@ async function wallRefresh(opts) {
   const box = $('#wall-card');
   if (!box) return;
   const deep = !!(opts && opts.deep);
+  const modeAt = safemode;   // 切换安全模式后, 旧模式发起的回包一律丢弃
   let d = null;
   try { d = await api('/api/wallpaper/current' + (deep ? '?deep=1' : '')); }
   catch (e) {
+    if (modeAt !== safemode) return;
     // 轮询失败不把整页变成报错页, 但要让用户知道「当前摘要不是最新状态」并可重试
     if (wallKey !== '__error__') {
       wallKey = '__error__';
@@ -209,10 +211,12 @@ async function wallRefresh(opts) {
     }
     return;
   }
+  if (modeAt !== safemode) return;
   if (!d || !d.active) { box.classList.add('hidden'); wallKey = ''; return; }
   wallData = d;
   box.classList.remove('hidden');
   const key = d.file.path + '|' + d.file.mtime + '|' + (d.deep ? 1 : 0)
+            + '|' + String(d.is_r18)
             + '|' + ((d.usage || {}).used_at || '');
   if (key !== wallKey) { wallKey = key; renderWallCard(d); }
 }
@@ -289,7 +293,8 @@ window.setWallpaperAs = setWallpaperAs;
 function wallPageThumb(p) {
   // 优先用本地缩略图接口: 部分作品的 pages.url 是 i.pximg.net 直链,
   // 浏览器直接请求会被防盗链 403 (显示成破图)
-  if (p && p.rel) return '/api/local-img?p=' + encodeURIComponent(p.rel) + '&thumb=1';
+  // wp=1: 设为壁纸的候选页也走壁纸安全门禁
+  if (p && p.rel) return '/api/local-img?p=' + encodeURIComponent(p.rel) + '&thumb=1&wp=1';
   return (p && (p.thumb || p.url)) || '';
 }
 
@@ -471,7 +476,13 @@ function openWallCrop(aid, page, src) {
   if (box) { box.style.width = '0px'; box.style.height = '0px'; }
   img.onload = () => { wallCropInitBox(); };
   img.onerror = () => { toast('图片加载失败', 'err'); };
-  img.src = src;
+  // 裁剪预览是壁纸候选入口: 标记 wp=1 走壁纸安全门禁 (旧地址/换内容都会被拦下)
+  if (typeof src === 'string' && src.indexOf('/api/') === 0) {
+    const sep = src.indexOf('?') >= 0 ? '&' : '?';
+    img.src = src + sep + 'wp=1';
+  } else {
+    img.src = src;
+  }
   // 先做快的 (文件名/内容一致), 再延迟跑视觉相似 —— ORB 首次要加载整库特征,
   // 不能挡住裁剪界面打开
   wallCheckDupes(WC.aid, WC.page, false);
@@ -807,6 +818,7 @@ function wallFilesPaintProgress(s) {
   const done = Number(s.done) || 0, total = Number(s.total) || 0;
   const counting = total > 0;
   const stage = s.stage === 'visual' ? '图像特征识别'
+                : s.stage === 'verify' ? '索引身份核验'
                 : s.stage ? '文件名与内容比对' : '准备扫描';
   opProgressPaint('wf-scan-flow', {
     mode: 'flow', hidden: counting, stage,
@@ -814,7 +826,8 @@ function wallFilesPaintProgress(s) {
   });
   opProgressPaint('wf-scan-count', {
     mode: 'count', hidden: !counting, done, total,
-    label: '归属扫描', stage, text: `已扫描 ${done}／${total} 张`,
+    label: s.stage === 'verify' ? '索引核验' : '归属扫描', stage,
+    text: `已扫描 ${done}／${total} 张`,
   });
   wallScanNote('');
 }
@@ -927,6 +940,13 @@ function wallFilesPaintDone(s) {
   const r = (s && s.result) || null;
   if (!r) return;
   wallPaintScanSummary(r, true);
+  if (r.mode === 'identity') {
+    toast('索引核验完成：核验 ' + (Number(r.checked) || 0) + ' 项，补令牌 '
+      + (Number(r.upgraded) || 0) + ' 项'
+      + (r.changed ? '，内容已变 ' + r.changed + ' 项' : '')
+      + (r.failed ? '，未能确认 ' + r.failed + ' 项（下次进入会重试）' : ''), 'ok');
+    return;
+  }
   const total = Number(r.total) || 0;
   if (!total) {
     toast('扫描完成：壁纸夹没有可扫描的图片', 'info');
@@ -986,12 +1006,19 @@ function wallFilesPoll() {
       WF_SCAN.result = s.result || null;
       wallFilesPaintDone(s);
       wallSyncScanChip();
-      wallFilesLoad();
+      const done = s.result || {};
+      // 核验批次写库失败: 保持待核验, 等用户再次进入列表时重试;
+      // 不在这里自动重载, 避免故障持续时与核验任务形成快速循环。
+      if (done.mode === 'identity' && Number(done.failed) > 0) return;
+      // 详情弹窗/编辑未结束时保持待合并, 避免后台任务完成后把列表顶掉
+      if (typeof wallMergeAfterBackground === 'function') wallMergeAfterBackground();
+      else wallFilesLoad();
     } else if (s.status === 'error') {
       WF_SCAN.status = 'error'; WF_SCAN.error = s.error || '';
       wallScanFail(WF_SCAN.error, false);
       toast('扫描失败: ' + (s.error || '未知原因'), 'err');
-      wallFilesLoad();
+      // 身份核验异常同样等下一次主动进入; 全量扫描错误保持原来的自动刷新
+      if (s.mode !== 'identity') wallFilesLoad();
     } else {
       wallScanSettleIdle();
     }
@@ -1166,13 +1193,23 @@ function wallActions(a, f, m) {
     + html + '</div>').join('') + '</div>';
 }
 
+function wallGuardRating(d) {
+  // 当前桌面/预览统一走这里的 fail-safe: 只有接口明确普通(0)才放行,
+  // 未知、冲突、旧接口缺字段一律按受限处理 (安全模式关闭时仍正常显示)。
+  const direct = d && d.is_r18;
+  if (direct === 0 || direct === 1) return direct;
+  const a = d && d.artwork;
+  return (a && a.is_r18 === 0) ? 0 : 1;
+}
+
 function renderWallCard(d) {
   const f = d.file, m = d.match || {}, a = d.artwork, st = wallState(d);
-  const r18 = a ? a.is_r18 : 0;
+  const r18 = wallGuardRating(d);
   const dim = (f.width && f.height) ? (f.width + '×' + f.height) : '尺寸未知';
   // root=img 只认相对图库根的路径, root=wall 才是夹内文件名
+  // wp=1: 壁纸发图入口, 安全模式按实际字节核验 (含当前桌面直接用图库原图)
   wallImgUrl = '/api/local-img?p=' + encodeURIComponent(f.in_library && f.rel ? f.rel : f.name)
-             + '&root=' + (f.in_library ? 'img' : 'wall');
+             + '&root=' + (f.in_library ? 'img' : 'wall') + '&wp=1';
   const srcTxt = wallSourceText(d);
   const pos = (d.folder && d.folder.index > 0 && d.folder.total)
     ? '壁纸夹第 ' + d.folder.index + ' / ' + d.folder.total + ' 张' : '';
@@ -1209,7 +1246,7 @@ function renderWallCard(d) {
   $('#wall-badges').innerHTML = st.badge;
   $('#wall-pos').textContent = pos;
   $('#wall-body').innerHTML =
-    '<img class="wall-thumb" src="' + imgSrc(f.thumb, { is_r18: r18 }) + '" alt=""'
+    '<img class="wall-thumb" src="' + safeThumb(f.thumb, { is_r18: r18 }) + '" alt=""'
       + ' title="点开看大图（可左右看库内其它页）" onclick="wallPreview()">'
     + '<div class="wall-info">'
     +   '<div class="wall-line"><b>' + esc(wallTitle(a, d)) + '</b>'
@@ -1230,8 +1267,11 @@ function wallPreview() {
   const d = wallData || null, f = d && d.file;
   if (!wallImgUrl || !f) return;
   const a = d.artwork;
-  const r18 = a ? a.is_r18 : 0;
-  const wp = { page_num: 0, url: wallImgUrl, is_r18: r18, width: f.width, height: f.height,
+  // 刚开启安全模式、新分级未回来: 预览也只给占位, 不沿用关闭态的真实地址
+  const pendingMask = safemode && safemodePending;
+  const r18 = pendingMask ? 1 : wallGuardRating(d);
+  const wp = { page_num: 0, url: pendingMask ? R18_MASK_SVG : wallImgUrl,
+               is_r18: r18, width: f.width, height: f.height,
                title: (a ? a.title : '') || f.name, author_name: a ? a.author_name : '',
                artwork_id: a ? a.artwork_id : '' };
   const pages = [wp].concat((a && d.pages) ? d.pages.map(p => Object.assign({}, p, { is_r18: r18 })) : []);
@@ -2231,6 +2271,19 @@ function toast(msg, type = '') {
 // ============ 👤 作者管理页 ============
 const AUTHORS_PAGE_SIZE = 50;
 let authorsPage = 1, authorsPages = 1, authorsTotal = 0, authorsSort = 'count', authorsOrder = 'desc';
+// 作者管理: 跨页勾选 + 关注状态缓存 (按 pixiv 账号在服务端持久化)
+const AUTHORS_SEL = new Set();
+// Shift 范围多选: 起点只在普通点击/无有效起点时更新; 翻页/筛选/排序/清空时重置。
+let AUTHORS_SHIFT_ANCHOR = '';
+let _authorsShiftSpace = false;
+const AUTHORS_FOLLOW = new Map();     // author_id -> {state, checked_at, pending}
+const AUTHORS_BY_ID = new Map();      // 当前列表可见作者, 供批量提示/并集查看
+const AUTHORS_FOLLOW_TRIED = new Set();
+const AUTHORS_FOLLOW_INFLIGHT = new Map();
+const AUTHORS_STATUS_FAILED = new Set();
+let AUTHORS_FOLLOW_ACCOUNT = '';
+let _authorsFollowSeq = 0;
+let _authorStatusBusy = false;
 const AUTHORS_SORT_LABELS = { name: '画师', id: '作者 ID', count: '作品数', last_updated: '最后更新' };
 const AUTHORS_SORT_DEFAULT_ORDER = { name: 'asc', id: 'asc', count: 'desc', last_updated: 'desc' };
 
@@ -2302,6 +2355,7 @@ function goAuthorsPage(n) {
   n = Math.min(Math.max(1, n | 0), authorsPages || 1);
   if (n === authorsPage) return;
   authorsPage = n;
+  authorsResetShiftAnchor();
   loadAuthors({ resetPage: false });
   $('#authors-result').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -2318,6 +2372,7 @@ function sortAuthors(sort) {
   if (authorsSort === sort) authorsOrder = authorsOrder === 'asc' ? 'desc' : 'asc';
   else { authorsSort = sort; authorsOrder = AUTHORS_SORT_DEFAULT_ORDER[sort] || 'desc'; }
   authorsPage = 1;
+  authorsResetShiftAnchor();
   authorsSyncSortUI();
   loadAuthors();
 }
@@ -2363,6 +2418,7 @@ function authorsSetSortField(field) {
   authorsSort = next.sort;
   authorsOrder = next.order;
   authorsPage = 1;
+  authorsResetShiftAnchor();
   auCloseMenus();
   authorsSyncSortUI();
   loadAuthors();
@@ -2373,6 +2429,7 @@ function authorsSetSortOrder(order) {
   const trigger = _auMenuTrigger;
   authorsOrder = order === 'asc' ? 'asc' : 'desc';
   authorsPage = 1;
+  authorsResetShiftAnchor();
   auCloseMenus();
   authorsSyncSortUI();
   loadAuthors();
@@ -2403,13 +2460,14 @@ window.authorsClearFilters = function () {
   if (status) status.value = '';
   if (source) source.value = '';
   authorsPage = 1;
+  authorsResetShiftAnchor();
   auCloseMenus();
   authorsSyncFiltersUI();
   loadAuthors();
 };
 
 // ---- 作者页下拉: 与壁纸同一套交互 (点外部/Esc 关闭, 焦点回入口) ----
-const AU_MENUS = ['authors-sort-menu', 'authors-more-menu', 'authors-filter-menu'];
+const AU_MENUS = ['authors-sort-menu', 'authors-filter-menu'];
 let _auMenuTrigger = null;
 
 function auCloseMenus(exceptId) {
@@ -2450,8 +2508,6 @@ function initAuthorsToolbarLayout() {
   const primary = bar.querySelector('.management-primary');
   const filters = document.getElementById('authors-filters');
   const sortWrap = bar.querySelector('.au-sort-wrap');
-  const moreWrap = bar.querySelector('.au-more-wrap');
-  const moreBtn = document.getElementById('authors-more-btn');
   const filterBtn = document.getElementById('authors-filter-btn');
   const filterMenu = document.getElementById('authors-filter-menu');
   const filterWrap = bar.querySelector('.au-filter-wrap');
@@ -2459,30 +2515,26 @@ function initAuthorsToolbarLayout() {
   const status = document.getElementById('authors-f-status');
   const source = document.getElementById('authors-f-source');
   const clearBtn = document.getElementById('authors-clear-filters');
-  const dupesBtn = document.getElementById('authors-dupes-btn');
-  const moreMenu = document.getElementById('authors-more-menu');
-  if (!primary || !filters || !sortWrap || !moreWrap || !moreBtn
+  if (!primary || !filters || !sortWrap
       || !filterBtn || !filterMenu || !filterWrap || !spacer || !status || !source
-      || !clearBtn || !dupesBtn || !moreMenu) return;
+      || !clearBtn) return;
 
   const mq = window.matchMedia('(max-width: 980px)');
   function apply(compact) {
     auCloseMenus();
     if (compact) {
-      filters.insertBefore(sortWrap, filters.firstChild);
+      // 窄屏: 第一行只留搜索 + 排序 + 筛选入口; 状态/来源住进筛选菜单
       filterMenu.append(status, source, clearBtn);
-      moreMenu.insertBefore(dupesBtn, moreMenu.firstChild);
-      moreBtn.hidden = false;
+      filters.insertBefore(sortWrap, filters.firstChild);
       filterBtn.hidden = false;
       filterWrap.hidden = false;
       spacer.hidden = true;
     } else {
-      primary.appendChild(sortWrap);
+      // 桌面: 状态/来源/清除筛选回到第一行, 排序在它们右侧
       filters.insertBefore(status, spacer);
       filters.insertBefore(source, spacer);
       filters.insertBefore(clearBtn, spacer);
-      filters.append(dupesBtn);
-      moreBtn.hidden = true;
+      filters.insertBefore(sortWrap, filterWrap);
       filterBtn.hidden = true;
       filterWrap.hidden = true;
       spacer.hidden = false;
@@ -2493,7 +2545,7 @@ function initAuthorsToolbarLayout() {
   mq.addEventListener('change', e => apply(e.matches));
   apply(mq.matches);
 
-  [['authors-sort-btn', 'authors-sort-menu'], ['authors-more-btn', 'authors-more-menu'],
+  [['authors-sort-btn', 'authors-sort-menu'],
    ['authors-filter-btn', 'authors-filter-menu']].forEach(([btnId, menuId]) => {
     const b = document.getElementById(btnId);
     if (b) b.dataset.auMenu = menuId;
@@ -2505,6 +2557,12 @@ function initAuthorsToolbarLayout() {
     if (trigger) {
       e.preventDefault();
       auToggleMenu(trigger, trigger.dataset.auMenu);
+      return;
+    }
+    const action = e.target.closest('[data-au-act]');
+    if (action) {
+      e.preventDefault();
+      authorsRunAction(action.dataset.auAct, action);
       return;
     }
     const sortField = e.target.closest('[data-au-sort]');
@@ -2540,52 +2598,322 @@ function initAuthorsToolbarLayout() {
   });
 }
 
+function authorFollowState(aid) {
+  if (!/^\d+$/.test(String(aid))) return { state: 'unavailable' };
+  return AUTHORS_FOLLOW.get(String(aid)) || { state: 'querying' };
+}
+
+function authorFollowHtml(aid) {
+  const st = authorFollowState(aid);
+  if (st.state === 'unavailable') {
+    return `<button class="btn ghost icon-btn au-follow is-unavailable" type="button" disabled`
+      + ` data-follow-aid="${esc(aid)}"`
+      + ` title="非 Pixiv 作者，无法查询关注状态" aria-label="非 Pixiv 作者，无法查询关注状态">—</button>`;
+  }
+  let icon = '…', title = '正在查询关注状态';
+  if (st.state === 'followed') { icon = '♥'; title = '取消关注作者'; }
+  else if (st.state === 'not_followed') { icon = '♡'; title = '关注作者'; }
+  else if (st.state === 'unknown') { icon = '?'; title = '无法确认关注状态，点击重试'; }
+  if (st.pending && st.state !== 'querying') title = '待核对：' + title;
+  return `<button class="btn ghost icon-btn au-follow is-${esc(st.state)}${st.pending ? ' is-pending' : ''}"`
+    + ` type="button" data-follow-aid="${esc(aid)}" data-follow-state="${esc(st.state)}"`
+    + ` onclick="toggleFollowAuthor('${esc(aid)}', this)"`
+    + ` title="${esc(title)}" aria-label="${esc(title)}">${icon}</button>`;
+}
+
+function paintAuthorFollowBtn(btn, st) {
+  if (!btn || !st) return;
+  if (st.state === 'unavailable') return;
+  const map = {
+    followed: ['♥', '取消关注作者'],
+    not_followed: ['♡', '关注作者'],
+    unknown: ['?', '无法确认关注状态，点击重试'],
+    querying: ['…', '正在查询关注状态'],
+  };
+  const pair = map[st.state] || map.unknown;
+  btn.textContent = pair[0];
+  btn.dataset.followState = st.state;
+  btn.className = 'btn ghost icon-btn au-follow is-' + st.state
+    + (st.pending ? ' is-pending' : '');
+  const title = (st.pending && st.state !== 'querying' ? '待核对：' : '') + pair[1];
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+}
+
+function authorsOnAccountChanged(accountKey) {
+  const key = String(accountKey || 'local');
+  if (!AUTHORS_FOLLOW_ACCOUNT) { AUTHORS_FOLLOW_ACCOUNT = key; return; }
+  if (key === AUTHORS_FOLLOW_ACCOUNT) return;
+  // 换账号/退出: 上一个账号的关注状态不能继续显示
+  AUTHORS_FOLLOW_ACCOUNT = key;
+  AUTHORS_FOLLOW.clear();
+  AUTHORS_FOLLOW_TRIED.clear();
+  AUTHORS_FOLLOW_INFLIGHT.clear();
+  _authorsFollowSeq += 1;
+  document.querySelectorAll('#authors-result .au-follow[data-follow-aid]').forEach(b => {
+    if (/^\d+$/.test(String(b.dataset.followAid))) {
+      paintAuthorFollowBtn(b, { state: 'querying' });
+    }
+  });
+  hydrateAuthorFollowStates();
+}
+
+async function _authorPool(items, limit, worker) {
+  let i = 0;
+  const n = Math.max(1, Math.min(limit, items.length));
+  const runners = Array.from({ length: n }, async () => {
+    while (i < items.length) {
+      const item = items[i++];
+      await worker(item);
+    }
+  });
+  await Promise.all(runners);
+}
+
+async function authorsFollowAccount() {
+  if (AUTHORS_FOLLOW_ACCOUNT) return AUTHORS_FOLLOW_ACCOUNT;
+  try {
+    const r = await api('/api/authors/follow-state?ids=');
+    AUTHORS_FOLLOW_ACCOUNT = String((r && r.account) || '');
+  } catch (e) { /* 账号未知时保持空, 由调用方按未知处理 */ }
+  return AUTHORS_FOLLOW_ACCOUNT;
+}
+
+async function hydrateAuthorFollowStates() {
+  const btns = Array.from(document.querySelectorAll(
+    '#authors-result .au-follow[data-follow-aid]'))
+    .filter(b => /^\d+$/.test(String(b.dataset.followAid)));
+  const ids = Array.from(new Set(btns.map(b => String(b.dataset.followAid))));
+  if (!ids.length) return;
+  const seq = ++_authorsFollowSeq;
+  ids.forEach(id => {
+    if (!AUTHORS_FOLLOW.has(id)) AUTHORS_FOLLOW.set(id, { state: 'querying' });
+  });
+  btns.forEach(b => paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(String(b.dataset.followAid))));
+  try {
+    const r = await api('/api/authors/follow-state?ids='
+      + encodeURIComponent(ids.join(',')));
+    if (seq !== _authorsFollowSeq) return;
+    const acc = String((r && r.account) || '');
+    if (AUTHORS_FOLLOW_ACCOUNT && acc !== AUTHORS_FOLLOW_ACCOUNT) {
+      // 换账号/退出: 上一个账号的状态和未完成查询都不能继续使用
+      AUTHORS_FOLLOW.clear();
+      AUTHORS_FOLLOW_TRIED.clear();
+      AUTHORS_FOLLOW_INFLIGHT.clear();
+      ids.forEach(id => AUTHORS_FOLLOW.set(id, { state: 'querying' }));
+    }
+    AUTHORS_FOLLOW_ACCOUNT = acc;
+    const items = (r && r.items) || {};
+    ids.forEach(id => {
+      if (items[id]) {
+        AUTHORS_FOLLOW.set(id, {
+          state: items[id].state,
+          checked_at: items[id].checked_at || '',
+          pending: false,
+        });
+      } else if (!AUTHORS_FOLLOW_TRIED.has(id)) {
+        AUTHORS_FOLLOW.set(id, { state: 'querying' });
+      }
+    });
+  } catch (e) {
+    if (seq !== _authorsFollowSeq) return;
+    ids.forEach(id => {
+      const cur = AUTHORS_FOLLOW.get(id) || {};
+      AUTHORS_FOLLOW.set(id, {
+        state: (cur.state === 'followed' || cur.state === 'not_followed')
+          ? cur.state : 'unknown',
+        checked_at: cur.checked_at || '',
+        pending: true,
+      });
+    });
+  }
+  if (seq !== _authorsFollowSeq) return;
+  btns.forEach(b => paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(String(b.dataset.followAid))));
+  // 同账号重绘时沿用在途查询, 不重复发; 旧回包会更新当前仍可见的按钮。
+  const todo = ids.filter(id => !AUTHORS_FOLLOW_INFLIGHT.has(id)
+    && !AUTHORS_FOLLOW_TRIED.has(id)
+    && (AUTHORS_FOLLOW.get(id) || {}).state === 'querying');
+  await _authorPool(todo, 3, async (id) => {
+    if (AUTHORS_FOLLOW_INFLIGHT.has(id)) return;
+    const reqAccount = AUTHORS_FOLLOW_ACCOUNT;
+    const task = (async () => {
+      try {
+        const st = await api('/api/pixiv/follow-status?author_id='
+          + encodeURIComponent(id)
+          + '&account=' + encodeURIComponent(reqAccount));
+        if (AUTHORS_FOLLOW_ACCOUNT !== reqAccount) return;
+        if (st && st.ok && !st.account_changed) {
+          AUTHORS_FOLLOW.set(id, {
+            state: st.followed ? 'followed' : 'not_followed',
+            checked_at: new Date().toISOString(), pending: false,
+          });
+        } else {
+          const cur = AUTHORS_FOLLOW.get(id) || {};
+          AUTHORS_FOLLOW.set(id, {
+            state: (cur.state === 'followed' || cur.state === 'not_followed')
+              ? cur.state : 'unknown',
+            checked_at: cur.checked_at || '', pending: true,
+          });
+          AUTHORS_FOLLOW_TRIED.add(id);
+        }
+      } catch (e) {
+        if (AUTHORS_FOLLOW_ACCOUNT !== reqAccount) return;
+        const cur = AUTHORS_FOLLOW.get(id) || {};
+        AUTHORS_FOLLOW.set(id, {
+          state: (cur.state === 'followed' || cur.state === 'not_followed')
+            ? cur.state : 'unknown',
+          checked_at: cur.checked_at || '', pending: true,
+        });
+        AUTHORS_FOLLOW_TRIED.add(id);
+      } finally {
+        if (AUTHORS_FOLLOW_INFLIGHT.get(id) === task) {
+          AUTHORS_FOLLOW_INFLIGHT.delete(id);
+        }
+        document.querySelectorAll(`#authors-result [data-follow-aid="${id}"]`)
+          .forEach(b => paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(id)));
+      }
+    })();
+    AUTHORS_FOLLOW_INFLIGHT.set(id, task);
+    await task;
+  });
+}
+
+function authorsToggleSel(aid, on) {
+  const id = String(aid || '');
+  if (!id) return;
+  if (on) AUTHORS_SEL.add(id); else AUTHORS_SEL.delete(id);
+  syncAuthorsSelectionUI();
+}
+
+function authorsResetShiftAnchor() {
+  AUTHORS_SHIFT_ANCHOR = '';
+}
+
+function authorsVisibleIds() {
+  return $$('#authors-result [data-author-key]')
+    .map(cb => String(cb.dataset.authorKey || '')).filter(Boolean);
+}
+
+// 统一点击处理: 普通点击切换并设起点; Shift 点击按当前页可见顺序选中区间。
+function authorsPickClick(e) {
+  const cb = e.target.closest && e.target.closest('input.au-pick[data-author-key]');
+  if (!cb || !cb.closest('#authors-result')) return;
+  const id = String(cb.dataset.authorKey || '');
+  if (!id) return;
+  const shift = !!e.shiftKey || _authorsShiftSpace;
+  _authorsShiftSpace = false;
+  if (shift) {
+    const ids = authorsVisibleIds();
+    const a = ids.indexOf(AUTHORS_SHIFT_ANCHOR);
+    const b = ids.indexOf(id);
+    if (a >= 0 && b >= 0) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) AUTHORS_SEL.add(ids[i]);
+    } else {
+      // 没有有效起点 (首次 Shift/翻页筛选后): 只选当前一位, 并把它作为新起点
+      AUTHORS_SEL.add(id);
+      AUTHORS_SHIFT_ANCHOR = id;
+    }
+  } else {
+    // 使用复选框的最终状态: 鼠标与键盘 Space 都走这里, 只同步一次。
+    if (cb.checked) AUTHORS_SEL.add(id); else AUTHORS_SEL.delete(id);
+    AUTHORS_SHIFT_ANCHOR = id;
+  }
+  syncAuthorsSelectionUI();
+}
+
+function authorsPickKeydown(e) {
+  if (e.target.matches && e.target.matches('input.au-pick[data-author-key]')
+      && e.key === ' ' && e.shiftKey) {
+    // 键盘激活的 click 可能在 keyup 后才到: 留一个短窗口给 Space+Shift。
+    _authorsShiftSpace = true;
+    setTimeout(() => { _authorsShiftSpace = false; }, 800);
+  }
+}
+
+function authorsToggleVisible(on) {
+  $$('#authors-result [data-author-key]').forEach(cb => {
+    const id = String(cb.dataset.authorKey || '');
+    if (!id) return;
+    cb.checked = !!on;
+    if (on) AUTHORS_SEL.add(id); else AUTHORS_SEL.delete(id);
+  });
+  if (!on && AUTHORS_SEL.size === 0) authorsResetShiftAnchor();
+  syncAuthorsSelectionUI();
+}
+
+function syncAuthorsSelectionUI() {
+  const visible = $$('#authors-result [data-author-key]');
+  const checked = visible.filter(cb => AUTHORS_SEL.has(String(cb.dataset.authorKey)));
+  const all = document.getElementById('authors-check-all');
+  if (all) {
+    all.checked = visible.length > 0 && checked.length === visible.length;
+    all.indeterminate = checked.length > 0 && checked.length < visible.length;
+  }
+  visible.forEach(cb => {
+    const on = AUTHORS_SEL.has(String(cb.dataset.authorKey));
+    cb.checked = on;
+    const row = cb.closest('tr');
+    if (row) row.classList.toggle('is-selected', on);
+  });
+  const info = document.getElementById('authors-sel-info');
+  if (info) info.hidden = AUTHORS_SEL.size === 0;
+  const cnt = document.getElementById('authors-sel-count');
+  if (cnt) cnt.textContent = String(AUTHORS_SEL.size);
+  // 批量按钮常驻可见, 未选时禁用; 窄屏据此在「全库动作 / 批量动作」间切换
+  const actions = document.getElementById('authors-actions');
+  if (actions) actions.classList.toggle('au-has-sel', AUTHORS_SEL.size > 0);
+  $$('#authors-actions [data-au-need-selection]').forEach(b => {
+    b.disabled = AUTHORS_SEL.size === 0;
+  });
+}
+
+window.authorsClearSelection = function () {
+  AUTHORS_SEL.clear();
+  authorsResetShiftAnchor();
+  syncAuthorsSelectionUI();
+};
+
 function renderAuthors(items) {
+  AUTHORS_BY_ID.clear();
+  (items || []).forEach(x => AUTHORS_BY_ID.set(String(x.author_id), x));
   const rows = items.map(x => {
+    const aid = String(x.author_id);
     const aliases = (x.aliases || []).length ? `<div class="c-alias">曾用名：${x.aliases.map(esc).join('、')}</div>` : '';
-    // 来源列 = 名下作品的来源 ∪ 作者主页链接的站点 (记了链接来源列没反应)。
-    // 链接带来的站点加 * 并用虚线框标出, 与"真的有这个来源的作品"区分开。
     const workSrc = (x.sources || []);
     const linkSites = [...new Set((x.urls || []).map(u => u.site).filter(Boolean))];
     const onlyLink = linkSites.filter(s => !workSrc.includes(s));
     const srcBadges = workSrc.map(s => `<span class="tag src-tag">${esc(sourceLabel(s))}</span>`).join(' ')
       + onlyLink.map(s => `<span class="tag src-tag link-src" title="来自「编辑作者」里记的主页链接">${esc(sourceLabel(s))}*</span>`).join(' ');
     const lastUpd = x.last_updated ? x.last_updated.replace('T', ' ').slice(0, 19) : '—';
-    // 作者名点击 = 查看库内该作者的图片 (以前是跳查询页搜 pixiv)
-    const disp = esc(x.name || x.author_id);
-    const aidEsc = esc(x.author_id);
+    const disp = esc(x.name || aid);
+    const aidEsc = esc(aid);
     const nameCell = `<span class="w-author" data-name="${disp}" title="点击：在图库中只看该作者的作品"` +
       ` onclick="libFilterByAuthor('${aidEsc}', this)">${disp}</span>`;
-    // 同名 ≠ 同一人 (同一作者出现两条记录): 本地作者(站点账号, local_xxx)
-    // 与真 pixiv 作者同名时会各占一行 —— 这是对的, 但要让用户看得见并给「一键绑定」的出路。
     const same = x.same_name_pixiv;
     const sameWarn = same ? `<div class="c-warn">⚠ 与 pixiv 作者《${esc(same.name)}》同名（${same.count ?? 0} 作品）` +
       `<button class="btn ghost" onclick="bindAuthorPixiv('${aidEsc}','${esc(same.author_id)}')"` +
       ` title="本地作者与 pixiv 作者是两种身份，同名不代表同一人；确认是同一人可一键绑定">🔗 若为同一人，一键绑定</button></div>` : '';
-
     const home = authorHomeUrl(x);
     const homeBtn = home
       ? `<a class="btn ghost icon-btn" href="${esc(home)}" target="_blank" rel="noopener" title="打开作者主页">🌐</a>`
       : '';
-    // 关注按钮: 只有真 pixiv 作者(纯数字 ID)能关注, 本地作者(站点账号)没有可关注的账号
-    const isPixivAuthor = /^\d+$/.test(String(x.author_id));
-    const followBtn = isPixivAuthor
-      ? `<button class="btn ghost icon-btn" data-follow-aid="${aidEsc}" data-follow-icon="1"` +
-        ` onclick="toggleFollowAuthor('${aidEsc}', this)"` +
-        ` title="关注这位画师（pixiv 账号；已关注时点击可取消）">♡</button>`
-      : '';
-    return `<tr>
+    return `<tr data-author-id="${aidEsc}" class="${AUTHORS_SEL.has(aid) ? 'is-selected' : ''}">
+      <td class="au-sel-cell"><input type="checkbox" class="au-pick" data-author-key="${aidEsc}"
+        aria-label="选择作者 ${disp}" ${AUTHORS_SEL.has(aid) ? 'checked' : ''}></td>
       <td class="au-name-cell">${nameCell}${aliases}${sameWarn}</td>
-      <td class="mono" data-label="ID">${esc(x.author_id)}</td>
+      <td class="mono" data-label="ID">${esc(aid)}</td>
       <td class="num" data-label="作品数">${x.count ?? 0}</td>
       <td data-label="状态">${authorStatusTag(x.status)}</td>
       <td data-label="来源">${srcBadges || '—'}</td>
       <td class="cell-path none" data-label="最后更新" style="white-space:nowrap">${esc(lastUpd)}</td>
-      <td class="au-ops-cell">${followBtn}<button class="btn ghost icon-btn" data-name="${disp}" onclick="libFilterByAuthor('${aidEsc}', this)" title="查看我库里该作者的图片（切到图库并按该作者筛选）">📚</button><button class="btn ghost icon-btn" onclick="openReconcile('${aidEsc}')" title="🗂️ 作者对账台：把 TA 在 pixiv 主页的作品与「库内来源未定的图」并排对照，点一下就认领转正（不需要登录也能看本地清单）">🗂️</button><button class="btn ghost icon-btn" onclick="refreshAuthor('${aidEsc}')" title="🔄 只刷新这一个作者：联网核对现用名与存续状态（轻量定向，不用跑全量自检）">🔄</button>${homeBtn}<button class="btn ghost icon-btn" onclick="showAuthorDetail('${aidEsc}')" title="作者详情（主页链接/曾用名）">📇</button><button class="btn ghost icon-btn" onclick="editAuthor('${aidEsc}')" title="编辑作者">✏️</button></td>
+      <td class="au-ops-cell">${authorFollowHtml(aid)}<button class="btn ghost icon-btn" data-name="${disp}" onclick="libFilterByAuthor('${aidEsc}', this)" title="查看库内该作者的图片">📚</button><button class="btn ghost icon-btn" onclick="openReconcile('${aidEsc}')" title="作者对账台">🗂️</button><button class="btn ghost icon-btn" onclick="refreshAuthor('${aidEsc}')" title="刷新作者状态">🔄</button>${homeBtn}<button class="btn ghost icon-btn" onclick="showAuthorDetail('${aidEsc}')" title="作者详情">📇</button><button class="btn ghost icon-btn" onclick="editAuthor('${aidEsc}')" title="编辑作者">✏️</button></td>
     </tr>`;
   }).join('');
-  $('#authors-result').innerHTML = `<table class="table lib-list">
+  $('#authors-result').innerHTML = `<table class="table lib-list au-table">
     <thead><tr>
+      <th class="au-sel-cell"><input type="checkbox" id="authors-check-all"
+        aria-label="全选本页作者" onchange="authorsToggleVisible(this.checked)"></th>
       <th class="sortable" onclick="sortAuthors('name')">画师（曾用名）${authorsSortArrow('name')}</th>
       <th class="sortable" onclick="sortAuthors('id')">ID${authorsSortArrow('id')}</th>
       <th class="sortable" onclick="sortAuthors('count')">作品数${authorsSortArrow('count')}</th>
@@ -2594,7 +2922,340 @@ function renderAuthors(items) {
       <th>操作</th>
     </tr></thead>
     <tbody>${rows}</tbody></table>`;
+  syncAuthorsSelectionUI();
+  hydrateAuthorFollowStates();
 }
+
+// ---- 作者批量操作: 关注/取关、并集查看、删除保护、全库状态刷新、添加作者 ----
+function authorsSelectedIds() {
+  return Array.from(AUTHORS_SEL);
+}
+
+async function authorsBatchFollow(wantFollow) {
+  const ids = authorsSelectedIds();
+  if (!ids.length) { toast('请先勾选作者', 'info'); return; }
+  const pixiv = ids.filter(id => /^\d+$/.test(id));
+  const nonPixiv = ids.length - pixiv.length;
+  if (!pixiv.length) { toast('所选作者都不是 Pixiv 作者，无法关注', 'info'); return; }
+  const batchAccount = await authorsFollowAccount();
+  await runWithProgress({
+    key: 'author-follow-batch', host: '#op-progress-host',
+    label: wantFollow ? '关注作者' : '取消关注作者', unit: '位',
+    scanText: wantFollow ? '正在核对并关注所选作者…' : '正在核对并取消关注所选作者…',
+    request: {
+      run: async ({ report }) => {
+        let ok = 0, skip = nonPixiv, fail = 0, notRun = 0;
+        const failIds = [], notRunIds = [];
+        for (let i = 0; i < pixiv.length; i += 1) {
+          const id = pixiv[i];
+          if (AUTHORS_FOLLOW_ACCOUNT !== batchAccount) {
+            notRun = pixiv.length - i;
+            notRunIds.push(...pixiv.slice(i));
+            break;
+          }
+          report({ stage: '正在处理', done: i, total: pixiv.length, current: id });
+          let state = (AUTHORS_FOLLOW.get(id) || {}).state || '';
+          if (state !== 'followed' && state !== 'not_followed') {
+            try {
+              const q = await api('/api/pixiv/follow-status?author_id='
+                + encodeURIComponent(id)
+                + '&account=' + encodeURIComponent(batchAccount));
+              if (q && q.account_changed) {
+                notRun = pixiv.length - i;
+                notRunIds.push(...pixiv.slice(i));
+                break;
+              }
+              if (!q || q.ok === false) throw new Error((q && q.error) || '无法确认关注状态');
+              if (AUTHORS_FOLLOW_ACCOUNT !== batchAccount) {
+                notRun = pixiv.length - i;
+                notRunIds.push(...pixiv.slice(i));
+                break;
+              }
+              state = q.followed ? 'followed' : 'not_followed';
+              AUTHORS_FOLLOW.set(id, {
+                state, checked_at: new Date().toISOString(), pending: false,
+              });
+            } catch (e) {
+              fail += 1; failIds.push(id);
+              report({ done: i + 1, total: pixiv.length, current: id });
+              continue;
+            }
+          }
+          if ((wantFollow && state === 'followed')
+              || (!wantFollow && state === 'not_followed')) {
+            skip += 1;
+            report({ done: i + 1, total: pixiv.length, current: id });
+            continue;
+          }
+          try {
+            if (AUTHORS_FOLLOW_ACCOUNT !== batchAccount) {
+              notRun = pixiv.length - i;
+              notRunIds.push(...pixiv.slice(i));
+              break;
+            }
+            const r = await api('/api/pixiv/follow', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ author_id: id, follow: wantFollow,
+                                     account: batchAccount }),
+            });
+            if (r && r.account_changed) {
+              if (r.ok) ok += 1;
+              else { fail += 1; failIds.push(id); }
+              notRun = pixiv.length - i - 1;
+              notRunIds.push(...pixiv.slice(i + 1));
+              break;
+            }
+            if (!r || r.ok === false) throw new Error((r && r.error) || '操作失败');
+            AUTHORS_FOLLOW.set(id, {
+              state: wantFollow ? 'followed' : 'not_followed',
+              checked_at: new Date().toISOString(), pending: false,
+            });
+            ok += 1;
+          } catch (e) {
+            fail += 1; failIds.push(id);
+          }
+          report({ done: i + 1, total: pixiv.length, current: id });
+        }
+        return { ok, skip, fail, failIds, notRun, notRunIds, total: pixiv.length };
+      },
+      timeout: 600000,
+    },
+    onDone: (res) => {
+      document.querySelectorAll('#authors-result .au-follow').forEach(b => {
+        paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(String(b.dataset.followAid)));
+      });
+      if (res.failIds.length) {
+        // 失败项保留为当前勾选, 再点一次只重试失败项
+        AUTHORS_SEL.clear();
+        res.failIds.forEach(id => AUTHORS_SEL.add(id));
+        authorsResetShiftAnchor();
+        syncAuthorsSelectionUI();
+      }
+      toast(`成功 ${res.ok} 位，跳过 ${res.skip} 位，失败 ${res.fail} 位`
+        + (res.notRun ? `，未执行 ${res.notRun} 位（账号已切换）` : '')
+        + (res.failIds.length ? `（失败：${res.failIds.join('、')}）` : ''),
+        (res.fail || res.notRun) ? 'err' : 'ok');
+    },
+    onError: (e) => toast('批量关注失败: ' + e.message, 'err'),
+  });
+}
+
+async function authorsDeleteSelected() {
+  const ids = authorsSelectedIds();
+  if (!ids.length) { toast('请先勾选作者', 'info'); return; }
+  const names = ids.map(id => {
+    const a = AUTHORS_BY_ID.get(id);
+    return a ? `${a.name || id}（${id}）` : id;
+  });
+  const outside = ids.filter(id => !AUTHORS_BY_ID.has(id));
+  if (!confirm(`删除 ${ids.length} 位作者记录？\n\n${names.slice(0, 12).join('、')}`
+    + (names.length > 12 ? ` 等 ${names.length} 位` : '')
+    + (outside.length ? `\n其中 ${outside.length} 位不在当前页/筛选结果内：${outside.slice(0, 8).join('、')}${outside.length > 8 ? ' 等' : ''}` : '')
+    + '\n\n只删除作者记录，不删除图片、不移动文件、不联动 Pixiv 取关。'
+    + '\n有作品、回收站记录或壁纸引用依赖的作者会被跳过。')) return;
+  try {
+    const r = await api('/api/library/author-delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ author_ids: ids }),
+    });
+    if (!r || r.ok === false) throw new Error((r && r.error) || '删除失败');
+    (r.deleted || []).forEach(id => AUTHORS_SEL.delete(id));
+    const skipped = r.skipped || [];
+    toast(`已删除 ${(r.deleted || []).length} 位`
+      + (skipped.length ? `，跳过 ${skipped.length} 位：`
+        + skipped.map(x => `${x.author_id}（${x.reason}）`).join('；') : ''),
+      skipped.length ? 'info' : 'ok');
+    loadAuthors({ resetPage: false });
+  } catch (e) { toast('删除作者失败: ' + e.message, 'err'); }
+}
+
+async function authorsRefreshAllStatus(onlyIds) {
+  if (_authorStatusBusy) { toast('作者状态刷新任务已在进行', 'info'); return; }
+  const retryMode = Array.isArray(onlyIds) && onlyIds.length > 0;
+  let items = [];
+  if (retryMode) {
+    items = onlyIds.map(id => ({ author_id: String(id), pixiv: /^\d+$/.test(String(id)) }));
+  } else {
+    try {
+      const t = await api('/api/library/author-status-targets');
+      items = (t && t.items) || [];
+    } catch (e) {
+      toast('读取全库作者失败: ' + e.message, 'err');
+      return;
+    }
+  }
+  const pixiv = items.filter(x => x.pixiv);
+  const local = items.length - pixiv.length;
+  if (!pixiv.length) {
+    toast(retryMode ? '没有可重试的 Pixiv 作者' : '全库没有可联网核对的 Pixiv 作者', 'info');
+    return;
+  }
+  if (!retryMode && !confirm(
+    `将核对全库 ${pixiv.length} 位 Pixiv 作者的存续状态（含当前筛选外作者）。\n`
+    + `本地作者 ${local} 位将跳过。\n\n`
+    + '只更新存续状态；不改作者名、不移动文件夹、不改关注状态。')) return;
+  _authorStatusBusy = true;
+  try {
+    await runWithProgress({
+      key: 'author-status-refresh-all', host: '#op-progress-host',
+      label: retryMode ? '重试失败作者状态' : '刷新全部作者状态', unit: '位',
+      scanText: `正在核对 ${pixiv.length} 位作者…`,
+      request: {
+        run: async ({ report }) => {
+          let ok = 0, skip = local, fail = 0, alive = 0, gone = 0;
+          const failIds = [];
+          for (let i = 0; i < pixiv.length; i += 1) {
+            const id = String(pixiv[i].author_id);
+            report({ stage: '正在核对', done: i, total: pixiv.length, current: id });
+            try {
+              const r = await api('/api/library/author-status-refresh', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ author_id: id }),
+              });
+              if (r && r.status === 'ok') {
+                ok += 1;
+                if (r.author_status === 'alive') alive += 1;
+                else if (r.author_status === 'gone') gone += 1;
+              } else if (r && r.status === 'skipped') {
+                skip += 1;
+              } else {
+                fail += 1; failIds.push(id);
+              }
+            } catch (e) { fail += 1; failIds.push(id); }
+            report({ done: i + 1, total: pixiv.length, current: id });
+          }
+          return { ok, skip, fail, alive, gone, failIds, total: pixiv.length };
+        },
+        timeout: 900000,
+      },
+      onDone: (res) => {
+        AUTHORS_STATUS_FAILED.clear();
+        res.failIds.forEach(id => AUTHORS_STATUS_FAILED.add(id));
+        const retry = document.getElementById('authors-refresh-status-failed');
+        if (retry) {
+          retry.hidden = !res.failIds.length;
+          // 保留长短两套文案, 窄屏只显示短标签且带上失败数
+          const n = res.failIds.length;
+          // 窄屏只显示「重试(1)」: 全角括号+长文案会把 320px 一行撑溢出视口
+          retry.innerHTML = `<span class="au-long">重试失败作者状态（${n}）</span>`
+            + `<span class="au-short">重试(${n})</span>`;
+          retry.setAttribute('aria-label', `重试失败作者状态（${n}）`);
+          retry.title = `重试失败作者状态（${n}）`;
+        }
+        loadAuthors({ resetPage: false });
+        authorsSyncFiltersUI();
+        toast(`成功 ${res.ok} 位（活跃 ${res.alive} / 已注销 ${res.gone}），`
+          + `跳过 ${res.skip} 位，失败 ${res.fail} 位`, res.fail ? 'err' : 'ok');
+      },
+      onError: (e) => toast('刷新全部作者状态失败: ' + e.message, 'err'),
+    });
+  } finally { _authorStatusBusy = false; }
+}
+
+async function authorsRefreshAllFollow() {
+  let targets = null;
+  try {
+    targets = await api('/api/library/author-follow-targets');
+  } catch (e) {
+    toast('读取全库作者失败: ' + e.message, 'err');
+    return;
+  }
+  const ids = (targets && targets.ids) || [];
+  if (!ids.length) { toast('全库没有可核对的 Pixiv 作者', 'info'); return; }
+  if (!confirm(`将核对全库 ${ids.length} 位 Pixiv 作者的关注状态。\n\n`
+    + '只更新关注状态；不改作者名、不移动文件夹、不取消关注。')) return;
+  await runWithProgress({
+    key: 'author-follow-refresh-all', host: '#op-progress-host',
+    label: '刷新全部作者状态', unit: '位',
+    scanText: `正在核对全库 ${ids.length} 位作者…`,
+    request: {
+      run: async ({ report }) => {
+        let ok = 0, fail = 0;
+        await _authorPool(ids, 3, async (id) => {
+          try {
+            const q = await api('/api/pixiv/follow-status?author_id='
+              + encodeURIComponent(id));
+            if (q && q.ok) {
+              AUTHORS_FOLLOW.set(id, {
+                state: q.followed ? 'followed' : 'not_followed',
+                checked_at: new Date().toISOString(), pending: false,
+              });
+              ok += 1;
+            } else {
+              fail += 1;
+            }
+          } catch (e) { fail += 1; }
+          report({ done: ok + fail, total: ids.length, current: id });
+        });
+        return { ok, fail, total: ids.length };
+      },
+      timeout: 900000,
+    },
+    onDone: (res) => {
+      document.querySelectorAll('#authors-result .au-follow').forEach(b => {
+        paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(String(b.dataset.followAid)));
+      });
+      toast(`已核对 ${res.total} 位：成功 ${res.ok} 位，失败 ${res.fail} 位`,
+        res.fail ? 'err' : 'ok');
+    },
+    onError: (e) => toast('刷新全部作者状态失败: ' + e.message, 'err'),
+  });
+}
+
+window.authorsOpenAdd = function () {
+  openLibModal('添加作者', `
+    <div class="lib-edit-form">
+      <label>Pixiv 作者 ID、主页链接或本地作者名
+        <input id="authors-add-input" type="text" spellcheck="false"
+               placeholder="例如 12345678、https://www.pixiv.net/en/users/12345678 或 本地画师名">
+      </label>
+      <div class="hint">Pixiv ID 会先规范十进制再去重；只接受 pixiv.net 的用户主页。本地作者可同名独立建档。</div>
+      <div class="btn-row">
+        <button class="btn accent" type="button" onclick="authorsSubmitAdd()">添加</button>
+        <button class="btn ghost" type="button" onclick="closeLibModal()">取消</button>
+      </div>
+    </div>`);
+};
+
+window.authorsSubmitAdd = async function () {
+  const input = document.getElementById('authors-add-input');
+  const raw = String((input && input.value) || '').trim();
+  if (!raw) { toast('请输入作者 ID 或主页链接', 'err'); return; }
+  const body = /^https?:\/\//i.test(raw) ? { url: raw } : { author_id: raw };
+  try {
+    const r = await api('/api/library/author-add', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (r && r.ok === false) throw new Error(r.error || '添加失败');
+    const err = apiErr(r);
+    if (err) throw new Error(err);
+    toast(`已添加作者 ${r.author && r.author.name || raw}`, 'ok');
+    closeLibModal();
+    loadAuthors();
+  } catch (e) { toast('添加作者失败: ' + e.message, 'err'); }
+};
+
+window.authorsRunAction = function (act, trigger) {
+  auCloseMenus();
+  if (act === 'follow') { authorsBatchFollow(true); return; }
+  if (act === 'unfollow') { authorsBatchFollow(false); return; }
+  if (act === 'view-library') {
+    const ids = authorsSelectedIds();
+    if (!ids.length) { toast('请先勾选作者', 'info'); return; }
+    libFilterByAuthors(ids, `已选 ${ids.length} 位作者（并集）`);
+    return;
+  }
+  if (act === 'delete') { authorsDeleteSelected(); return; }
+  if (act === 'refresh-all') { authorsRefreshAllStatus(); return; }
+  if (act === 'refresh-all-follow') { authorsRefreshAllFollow(); return; }
+  if (act === 'refresh-status-failed') {
+    authorsRefreshAllStatus(Array.from(AUTHORS_STATUS_FAILED));
+    return;
+  }
+  if (act === 'add') { authorsOpenAdd(); return; }
+  if (act === 'dupes') { openAuthorDuplicates(); return; }
+};
 
 // 🔍 重复作者: 按规范化名字/曾用名分组，列出同名但不同 ID 的作者，逐组确认合并。
 // 只负责发现和引导；同名不等于同一人，绝不自动合并。
@@ -2722,10 +3383,12 @@ async function showAuthorDetail(authorId) {
       <label>来源链接 <span class="auth-links">${links.length ? links.join(' · ') : '<span class="muted">无（可在「✏️ 编辑作者」里添加，支持多条）</span>'}</span></label>
       <div class="btn-row">
         <button class="btn accent" data-name="${esc(a.name || a.author_id)}"
-          onclick="closeLibModal(); libFilterByAuthor('${esc(a.author_id)}', this)">📚 查看我库里该作者的图片（${a.count ?? 0}）</button>
+          onclick="closeLibModal(); libFilterByAuthor('${esc(a.author_id)}', this)"
+          title="查看库内该作者的图片">📚 查看库内作品（${a.count ?? 0}）</button>
+        ${isPixiv ? authorFollowHtml(a.author_id) : ''}
         ${bindBtn}
         <button class="btn ghost" onclick="closeLibModal(); openReconcile('${esc(a.author_id)}')"
-          title="把 TA 在 pixiv 主页的作品与「库内来源未定的图」并排对照，点一下就认领转正">🗂️ 作者对账台</button>
+          title="作者对账台">🗂️ 作者对账台</button>
         <button class="btn ghost" onclick="closeLibModal()">关闭</button>
       </div>
     </div>`, { lg: true });
@@ -2781,14 +3444,14 @@ window.openReconcile = async function (authorId) {
   _rcState = { authorId: aid, locals: [], pixiv: [], selLocals: [], selPixivs: [],
                pairMode: false, pairPage: 0, last: null, lastResult: null };
   openLibModal('🗂️ 作者对账台',
-    '<div id="rc-body" class="hint">正在拉取作者主页作品…（首次约几秒）</div>', { lg: true });
+    '<div id="rc-body" class="hint">正在加载作者作品…（首次约几秒）</div>', { lg: true });
   await reloadReconcile();
 };
 
 window.reloadReconcile = async function () {
   const box = $('#rc-body');
   if (!box) return;
-  box.innerHTML = '<div class="hint">正在拉取作者主页作品…（HTTP 直连，不开浏览器）</div>';
+  box.innerHTML = '<div class="hint">正在加载作者作品…（HTTP 直连，不开浏览器）</div>';
   let r;
   try {
     r = await api('/api/library/author-reconcile', { method: 'POST',
@@ -2841,7 +3504,7 @@ function paintReconcileBar() {
   const pair = _rcState.pairMode;
   const btns = [];
   btns.push(`<button class="btn ghost${pair ? ' accent' : ''}" onclick="rcTogglePair()"
-    title="顺序配对模式：左右各选 N 个，按点击顺序 1:1 认领（适合一批散图各属于不同作品）">⇄ 顺序配对${pair ? '（已开）' : ''}</button>`);
+    title="顺序配对模式：左右各选相同数量的条目，按选中顺序一一匹配">⇄ 顺序配对${pair ? '（已开）' : ''}</button>`);
   if (pair) {
     // 每对挂到目标的第几页: 只给到"选中的目标里最小的页数", 保证每一对都合法
     const counts = _rcState.selPixivs.map(id => {
@@ -2854,10 +3517,10 @@ function paintReconcileBar() {
     btns.push(`<span class="hint">每对挂到目标的 <select id="rc-pair-page" onchange="rcSetPairPage(this.value)">${opts}</select></span>`);
     const ok = nL > 0 && nL === nR;
     btns.push(`<button class="btn accent" ${ok ? '' : 'disabled'} onclick="rcDoClaimPairs()"
-      title="${ok ? '按点击顺序 1:1 认领' : '左边选中的张数要和右边选中的个数一样（且不为 0）'}">✅ 执行配对认领（${Math.min(nL, nR)} 对）</button>`);
+      title="${ok ? '按选中顺序一一匹配' : '左右选中的条目数量要相同（且不为 0）'}">✅ 执行配对加入（${Math.min(nL, nR)} 对）</button>`);
   }
   if (nL || nR || pair) {
-    btns.push(`<button class="btn ghost" onclick="rcClearSelection()">🧹 清空选择</button>`);
+    btns.push(`<button class="btn ghost" onclick="rcClearSelection()">清除选择</button>`);
   }
   const res = _rcState.lastResult;
   let resHtml = '';
@@ -2868,13 +3531,13 @@ function paintReconcileBar() {
       ? `<div class="hint">…还有 ${res.fail.length - 3} 条失败</div>` : '';
     const nEx = (res.ok || []).filter(x => x.extra).length;
     resHtml = `<div class="rc-result">
-      <b>上次认领：成功 ${(res.ok || []).length} 张${nEx ? `（其中 ${nEx} 张附加页）` : ''}${(res.fail || []).length ? `，失败 ${res.fail.length} 张` : '，全部成功 ✓'}</b>
+      <b>上次加入：成功 ${(res.ok || []).length} 张${nEx ? `（其中 ${nEx} 张附加页）` : ''}${(res.fail || []).length ? `，失败 ${res.fail.length} 张` : '，全部成功 ✓'}</b>
       ${failLines}${more}</div>`;
   }
   bar.innerHTML = `<span class="hint" id="rc-sel-info">已选：左 ${nL} 张 ｜ 右 ${nR} 个</span>
     <span class="hint">${pair
-      ? '配对模式：左右各选 N 个（点一下选中），按① → ①、② → ② …的顺序认领'
-      : '点左边的图选中（可多选）；再点右边作品 → 选 1 张=单张认领，选多张=合并认领到连续页'}</span>
+      ? '左右各选相同数量的条目，按选中顺序一一匹配。'
+      : '先选左侧图片，再选右侧作品。选中多张时，按顺序加入该作品的连续页。'}</span>
     ${btns.join('')}${resHtml}`;
 }
 
@@ -2921,20 +3584,20 @@ function paintReconcile() {
   box.innerHTML = `
     <div class="rc-head">
       <span>作者 <b>${esc(author.name || _rcState.authorId)}</b>（${esc(_rcState.authorId)}）</span>
-      <span class="hint">左：来源未定的图 ${L.length} 张 ｜ 右：TA 在 pixiv 的作品 ${P.length} 个</span>
-      <button class="btn ghost" onclick="reloadReconcile()">🔄 重新拉取</button>
+      <span class="hint">左：库内待确认来源的图片 ${L.length} 张 ｜ 右：该作者的 Pixiv 作品 ${P.length} 个</span>
+      <button class="btn ghost" onclick="reloadReconcile()">🔄 重新加载作品</button>
     </div>
     ${r.note ? `<div class="hint warn-text">${esc(r.note)}</div>` : ''}
     <div class="rc-bar" id="rc-bar"></div>
     <div class="rc-cols">
       <div class="rc-col">
-        <div class="rc-col-title">🗂️ 我库里来源未定的图（${L.length}）</div>
-        <div class="rc-grid">${L.map(localCard).join('') || '<div class="hint">没有待认领的图 ✓</div>'}</div>
+        <div class="rc-col-title">🗂️ 库内待确认来源的图片（${L.length}）</div>
+        <div class="rc-grid">${L.map(localCard).join('') || '<div class="hint">没有待确认来源的图片 ✓</div>'}</div>
       </div>
       <div class="rc-col">
-        <div class="rc-col-title">🎨 TA 在 pixiv 的作品（${P.length}）
-          <span class="hint">（缩略图按新→旧；未开配对模式时点一下即认领左边的选择）</span></div>
-        <div class="rc-grid">${P.map(pixivCard).join('') || '<div class="hint">没有拉取到作品列表（见上方提示）</div>'}</div>
+        <div class="rc-col-title">🎨 该作者的 Pixiv 作品（${P.length}）
+          <span class="hint">（缩略图按新→旧；未开配对模式时点一下即加入左侧选择）</span></div>
+        <div class="rc-grid">${P.map(pixivCard).join('') || '<div class="hint">没有加载到作品列表（见上方提示）</div>'}</div>
       </div>
     </div>
     <div class="btn-row"><button class="btn ghost" onclick="closeLibModal()">关闭</button></div>`;
@@ -2959,7 +3622,7 @@ window.rcPickPixiv = function (tid) {
     return;
   }
   const L = _rcState.selLocals;
-  if (!L.length) { toast('请先点左边的图（可多选），再点右边的作品认领', 'err'); return; }
+  if (!L.length) { toast('请先选左侧图片，再选右侧作品', 'err'); return; }
   const w = _rcState.pixiv.find(x => x.artwork_id === tid) || {};
   const total = Math.max(1, parseInt(w.page_count || 1, 10));
   if (L.length === 1) {
@@ -2971,7 +3634,7 @@ window.rcPickPixiv = function (tid) {
       (_, i) => `<option value="${i}">第 ${i + 1} 页</option>`).join('')
       + `<option value="${total}">附加页（超出原 ${total} 页）</option>`
       + '<option value="">自动：下一个空位（没有空位就往后追加为附加页）</option>';
-    openSrcModal('✅ 认领转正', `
+    openSrcModal('✅ 加入作品', `
       <div class="hint">把左边这张图挂到 <b>#${esc(tid)}</b> 的哪一页？<br>
         文件会改名为 <code>${esc(tid)}_pN.扩展名</code> 并移入该作者目录；
         本地占位作品被搬空后会自动删除。目标那一页若已有文件会明确拒绝，绝不覆盖。<br>
@@ -2979,7 +3642,7 @@ window.rcPickPixiv = function (tid) {
         的情况（程序挑下一个空位，超出原页数的自动标成附加页，以后可再拆出去）。</div>
       <div class="modal-field"><label>目标页</label><select id="rc-page">${opts}</select></div>
       <div class="modal-actions">
-        <button class="btn accent" onclick="rcDoClaim('${esc(tid)}')">✅ 认领</button>
+        <button class="btn accent" onclick="rcDoClaim('${esc(tid)}')">✅ 加入该作品</button>
         <button class="btn ghost" onclick="closeSrcModal()">取消</button>
       </div>`);
     return;
@@ -2992,7 +3655,7 @@ window.rcPickPixiv = function (tid) {
     (_, i) => `<option value="${i}">从第 ${i + 1} 页开始</option>`).join('')
     + `<option value="${total}">从附加页开始（第 ${total + 1} 张起）</option>`
     + '<option value="">自动：从下一个空位开始依次排</option>';
-  openSrcModal(`🔗 合并认领 ${n} 张 → #${esc(tid)}`, `
+  openSrcModal(`🔗 合并加入 ${n} 张 → #${esc(tid)}`, `
     <div class="hint">把左边选中的 <b>${n} 张</b>依次挂到 <b>#${esc(tid)}</b> 的连续页上
       （适合：这一组散图其实是同一个 pixiv 多页作品）。<br>
       文件会改名为 <code>${esc(tid)}_pN.扩展名</code> 并移入该作者目录；某一页已被占用会单独报出，绝不覆盖。<br>
@@ -3002,7 +3665,7 @@ window.rcPickPixiv = function (tid) {
       <select id="rc-start-page" onchange="rcPaintMergePreview('${esc(tid)}')">${startOpts}</select></div>
     <div class="rc-preview" id="rc-preview"></div>
     <div class="modal-actions">
-      <button class="btn accent" onclick="rcDoClaimMulti('${esc(tid)}')">🔗 合并认领</button>
+      <button class="btn accent" onclick="rcDoClaimMulti('${esc(tid)}')">🔗 合并加入</button>
       <button class="btn ghost" onclick="closeSrcModal()">取消</button>
     </div>`);
   rcPaintMergePreview(tid);
@@ -3062,9 +3725,9 @@ async function _rcAfterClaims(res) {
   const nOk = res.ok.length, nFail = res.fail.length;
   const nExtra = res.ok.filter(x => x.extra).length;
   const extraTxt = nExtra ? `（其中 ${nExtra} 张作为附加页）` : '';
-  toast(nFail ? `认领完成：成功 ${nOk} 张${extraTxt}，失败 ${nFail} 张（明细见对账台底部）`
-              : `认领完成：${nOk} 张全部成功 ✓${extraTxt}`, nFail ? 'info' : 'ok');
-  if (nOk) setLastAction('work', res.ok.map(p => p.tid), `刚认领的 ${nOk} 个作品`);
+  toast(nFail ? `加入完成：成功 ${nOk} 张${extraTxt}，失败 ${nFail} 张（明细见对账台底部）`
+              : `加入完成：${nOk} 张全部成功 ✓${extraTxt}`, nFail ? 'info' : 'ok');
+  if (nOk) setLastAction('work', res.ok.map(p => p.tid), `刚加入的 ${nOk} 个作品`);
   await reloadReconcile();
   loadLibrary(); loadStats(); loadLibFacets();
   loadAuthors({ resetPage: false });
@@ -3099,7 +3762,7 @@ window.rcDoClaimMulti = async function (tid) {
 window.rcDoClaimPairs = async function () {
   const L = _rcState.selLocals.slice(), P = _rcState.selPixivs.slice();
   if (!L.length || L.length !== P.length) {
-    toast('左边选中的张数要和右边选中的个数一样（且不为 0）', 'err'); return;
+    toast('左右各选相同数量的条目（且不为 0）', 'err'); return;
   }
   const page = parseInt(_rcState.pairPage || 0, 10) || 0;
   const pairs = L.map((lid, i) => ({ lid, tid: P[i], page }));
@@ -3276,7 +3939,9 @@ function imgSrc(u, w) {
 // 反搜页等「不知道 R18 与否」的位置: 安全模式下**一律**不加载真实图片, 只给占位图。
 // 判断原则是「不确定就当 R18」(fail-safe) —— 宁可多遮, 也不能因为缺个标记就漏出内容。
 function safeThumb(u, w) {
-  if (safemode && !(w && w.is_r18 === 0)) return R18_MASK_SVG;
+  // 反搜页等「不知道 R18 与否」的位置: 安全模式下**一律**不加载真实图片, 只给占位图。
+  // 刚开启安全模式、新分级还没回来时也占位, 不沿用关闭态缓存的 is_r18=0。
+  if (safemode && (safemodePending || !(w && w.is_r18 === 0))) return R18_MASK_SVG;
   return imgSrc(u, w);
 }
 
@@ -3964,25 +4629,70 @@ function paintFollowBtn(btn, followed) {
 }
 
 window.toggleFollowAuthor = async function (authorId, btn) {
-  if (!authorId) return;
+  const aid = String(authorId || '').trim();
+  if (!aid) return;
   if (btn && btn.disabled) return;
   if (btn) btn.disabled = true;
   try {
-    const st = await api('/api/pixiv/follow-status?author_id=' + encodeURIComponent(authorId));
-    if (st && st.ok === false) throw new Error(st.error || '查不到关注状态');
-    const followed = !!(st && st.followed);
-    if (followed && !confirm(`取消关注这位画师？\n\npixiv 用户 ${authorId}\n（取消后其新作品不再出现在关注动态里）`)) return;
+    const account = await authorsFollowAccount();
+    const cached = AUTHORS_FOLLOW.get(aid) || {};
+    let state = (cached.state === 'followed' || cached.state === 'not_followed')
+      ? cached.state : '';
+    if (!state) {
+      const st = await api('/api/pixiv/follow-status?author_id='
+        + encodeURIComponent(aid)
+        + '&account=' + encodeURIComponent(account));
+      if (st && st.account_changed) throw new Error('账号已切换，请重试');
+      if (st && st.ok === false) throw new Error(st.error || '无法确认关注状态');
+      state = (st && st.followed) ? 'followed' : 'not_followed';
+      if (AUTHORS_FOLLOW_ACCOUNT !== account) throw new Error('账号已切换，请重试');
+      AUTHORS_FOLLOW.set(aid, {
+        state, checked_at: new Date().toISOString(), pending: false,
+      });
+    }
+    const wantFollow = state !== 'followed';
+    if (!wantFollow && !confirm(`取消关注这位画师？\n\npixiv 用户 ${aid}\n（取消后其新作品不再出现在关注动态里）`)) return;
+    if (AUTHORS_FOLLOW_ACCOUNT !== account) throw new Error('账号已切换，未执行');
     const r = await api('/api/pixiv/follow', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ author_id: String(authorId), follow: !followed }),
+      body: JSON.stringify({ author_id: aid, follow: wantFollow, account }),
     });
+    if (r && r.account_changed) {
+      toast('关注已完成；账号已切换，后续项未执行', 'info');
+      return;
+    }
     if (r && r.ok === false) throw new Error(r.error || '操作失败');
+    if (AUTHORS_FOLLOW_ACCOUNT !== account) {
+      toast('关注已完成；账号已切换，界面按新账号重新核对', 'info');
+      return;
+    }
     const now = !!(r && r.followed);
-    toast(now ? `✅ 已关注 pixiv 用户 ${authorId}` : `↩ 已取消关注 ${authorId}`, 'ok');
-    document.querySelectorAll(`[data-follow-aid="${authorId}"]`)
-      .forEach(b => paintFollowBtn(b, now));
+    AUTHORS_FOLLOW.set(aid, {
+      state: now ? 'followed' : 'not_followed',
+      checked_at: new Date().toISOString(), pending: false,
+    });
+    document.querySelectorAll(`[data-follow-aid="${aid}"]`).forEach(b => {
+      if (b.classList.contains('au-follow')) {
+        paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(aid));
+      } else {
+        paintFollowBtn(b, now);
+      }
+    });
+    toast(now ? `✅ 已关注 pixiv 用户 ${aid}` : `↩ 已取消关注 ${aid}`, 'ok');
   } catch (e) {
-    toast('关注操作失败: ' + (e.message || e), 'err');
+    const cur = AUTHORS_FOLLOW.get(aid) || {};
+    AUTHORS_FOLLOW.set(aid, {
+      state: (cur.state === 'followed' || cur.state === 'not_followed')
+        ? cur.state : 'unknown',
+      checked_at: cur.checked_at || '',
+      pending: true,
+    });
+    document.querySelectorAll(`[data-follow-aid="${aid}"]`).forEach(b => {
+      if (b.classList.contains('au-follow')) {
+        paintAuthorFollowBtn(b, AUTHORS_FOLLOW.get(aid));
+      }
+    });
+    toast('关注操作失败（已保留最后确认状态，待核对）: ' + (e.message || e), 'err');
   } finally { if (btn) btn.disabled = false; }
 };
 
@@ -4054,23 +4764,33 @@ async function loadVersionInfo() {
 }
 
 // 安全模式状态: 从 /api/safemode 加载, 设置页可切换 (写回 user.json 持久化)
-// 首次加载标志: 打码态"真的变了"才需要重画缩略图视图, 首次加载不算(列表本来就要画)
-let _safemodeInited = false;
+// 状态未确认/读取失败时按开启保护; 只有接口明确返回 enabled=false 才允许放行真实图。
+let _safemodeSeq = 0;
 async function loadSafemode() {
+  const seq = ++_safemodeSeq;
   const prev = safemode;
+  let next = true;
   try {
     const r = await api('/api/safemode');
-    safemode = !!r.enabled;
-  } catch (e) { safemode = false; }
+    next = !!r.enabled;
+  } catch (e) {
+    next = true;                    // 读取失败: 继续按开启保护, 不能默认关闭
+  }
+  if (seq !== _safemodeSeq) return safemode;   // 过期回包不得覆盖新状态
+  safemode = next;
   const st = $('#safemode-state');
   const btn = $('#safemode-toggle');
   if (st) st.textContent = safemode ? '🛡 已开启（R18 已打码）' : '未开启';
   if (btn) { btn.textContent = safemode ? '🛡 关闭' : '🛡 开启'; btn.classList.toggle('danger', safemode); }
   // 打码态一变, **所有**画缩略图的视图都得按新状态重画。放在这里(而不是各自调用方)
   // 是为了覆盖全部路径: 手动切换 / SSE 从别处改了设置 / 未来别的新入口。
-  // (关了安全模式切回来还是打码的, 刷新也没用 —— 就是漏了这一步。)
-  if (_safemodeInited && prev !== safemode) await refreshAllThumbViews();
-  _safemodeInited = true;
+  // 首次读取若明确关闭, 也要把启动时按保护画出的占位换成真实图。
+  // 已打开的大图预览立即按新状态重画, 再统一刷新列表缩略图。
+  try {
+    window.dispatchEvent(new CustomEvent('vixiq:safemode',
+      { detail: { enabled: safemode } }));
+  } catch (e) { /* 旧浏览器不支持 CustomEvent 时忽略 */ }
+  if (prev !== safemode) await refreshAllThumbViews();
   return safemode;
 }
 async function toggleSafemode() {
@@ -5269,6 +5989,7 @@ window.libFilterByAuthor = function (authorId, elOrName) {
     : ((elOrName && elOrName.dataset && elOrName.dataset.name) || '').trim()) || aid;
   switchTab('library');
   libFilters.author = aid;
+  libFilters.authors = [];
   libFilters.missing = false;
   libFilters.missingMode = '';
   libFilters.source = ''; libFilters.type = ''; libFilters.tag = ''; libFilters.ai = '';
@@ -5294,6 +6015,39 @@ window.libFilterByAuthor = function (authorId, elOrName) {
     const items = ($('#lib-result')._lastItems || []);
     if (items.length) toast(`已在图库筛选出「${label}」的作品 ${libTotal} 个`, 'ok');
     else toast(`库里没有「${label}」的作品`, 'info');
+  });
+};
+
+// 多位作者的并集筛选: 作者管理批量「查看库内作品」用; 单作者入口保持不变。
+window.libFilterByAuthors = function (authorIds, label) {
+  const ids = Array.from(new Set((authorIds || []).map(x => String(x || '').trim())
+    .filter(Boolean)));
+  if (!ids.length) return;
+  switchTab('library');
+  libFilters.author = '';
+  libFilters.authors = ids;
+  libFilters.missing = false;
+  libFilters.missingMode = '';
+  libFilters.source = ''; libFilters.type = ''; libFilters.tag = ''; libFilters.ai = '';
+  const anomalySel = $('#lib-f-anomaly');
+  if (anomalySel) anomalySel.value = '';
+  ['#lib-f-source', '#lib-f-type', '#lib-f-ai']
+    .forEach(id => { const el2 = $(id); if (el2) el2.value = ''; });
+  if (comboTag) comboTag.clear();
+  const tagEl = $('#lib-f-tag-input');
+  if (tagEl) { tagEl.value = ''; if (tagEl._clearSync) tagEl._clearSync(); }
+  const q = $('#lib-search-input');
+  if (q) { q.value = ''; if (q._clearSync) q._clearSync(); }
+  if (comboAuthor) comboAuthor.clear();
+  const ai = $('#lib-f-author-input');
+  if (ai) {
+    ai.value = label || `已选 ${ids.length} 位作者（并集）`;
+    if (ai._clearSync) ai._clearSync();
+  }
+  libDataView = 'artwork';
+  libSelected.clear(); _libAnchor = null;
+  loadLibrary({ resetPage: true }).then(() => {
+    toast(`已按 ${ids.length} 位作者的作品并集筛选，共 ${libTotal} 个作品`, 'ok');
   });
 };
 
@@ -5733,7 +6487,7 @@ let libDataView = 'artwork';     // 图库数据粒度: artwork 作品视图(一
 let libSelected = new Set();     // 批量选中项的主键: 作品视图=作品ID; 图片视图=「作品ID|页码」(一张图一项)
 // 图库默认只显示非 R18 (r18='0'), 需看全部/仅 R18 时可手动切换下拉 (安全模式无关, 始终生效)
 // 默认排序 sort='updated' (按修改时间): 刚入库(pages 变动会 bump updated_at)或刚改动的作品都排最前
-let libFilters = { q: '', type: '', status: '', source: '', r18: '0', ai: '', author: '', tag: '', tagCategory: '', missing: false, missingMode: '', sort: 'updated', order: 'desc' };
+let libFilters = { q: '', type: '', status: '', source: '', r18: '0', ai: '', author: '', authors: [], tag: '', tagCategory: '', missing: false, missingMode: '', sort: 'updated', order: 'desc' };
 let libPage = 1;                 // 图库当前页码 (从 1 起)
 const LIB_PAGE_SIZE = 60;        // 每页固定张数 (网格/列表)
 let libCounts = { artworks: 0, images: 0 };
@@ -5742,7 +6496,9 @@ let libTotal = 0, libPages = 0;  // 当前筛选下的总条数/总页数 (供�
 // 「仅查看该作品」特殊筛选  精确 ID 过滤 + 图片视图平铺, 可整体撤销
 let libOnlyAid = null;           // 当前正在单独查看的作品 ID (null=未启用)
 let libOnlyPrev = null;          // 启用前的快照 (筛选/视图/页码/搜索词/滚动位置), 撤销时还原
-let safemode = false;            // 安全模式: R18 缩略图模糊打码 + Lightbox 需解锁 (从 /api/safemode 加载)
+let safemode = true;             // 安全模式: 未确认前按开启保护; 仅 /api/safemode 明确 false 才放行
+// 刚切到开启、还没拿到「当前启用状态」的分级时的过渡态: 所有壁纸缩略图/预览先占位。
+let safemodePending = false;
 let ingestAutoPng = false;       // 入库时自动转为 PNG (从 /api/ingest 加载, 默认关闭)
 
 // 非 pixiv 来源的显示名 (source 存英文键, 界面显示中文/站点名)。
@@ -6642,6 +7398,21 @@ function checkStatusLineHtml(scope = '') {
     `<button class="btn ghost" onclick="openCheckReport()">📋 查看报告</button>`;
 }
 
+let _healthToastAt = 0;
+
+// 正常态(无缺失/待确认/损坏等)不挂常驻条, 用一次轻提示代替。
+function showLightHealthToast(h) {
+  const now = Date.now();
+  if (now - _healthToastAt < 1500) return;
+  _healthToastAt = now;
+  const n = Number((h && h.scanned_images) || 0);
+  let msg = `已与磁盘同步 · 扫描 ${n} 图`;
+  try {
+    if (checkStatusInfo().state === 'ok') msg += ' · 体检未发现异常';
+  } catch (e) {}
+  toast(msg, 'ok');
+}
+
 function paintLibHealth(flash = false) {
   const bar = $('#lib-health-hint');
   if (!bar) return;
@@ -6678,15 +7449,11 @@ function paintLibHealth(flash = false) {
   if (issue) {
     if (_healthOkTimer) { clearTimeout(_healthOkTimer); _healthOkTimer = null; }
     visible = tabActive;
-  } else if (flash && tabActive && h) {
-    visible = true;
-    if (_healthOkTimer) clearTimeout(_healthOkTimer);
-    _healthOkTimer = setTimeout(() => {
-      _healthOkTimer = null;
-      paintLibHealth();              // 无异常且不是主动刷新 → 自动收起
-    }, HEALTH_OK_SHOW_MS);
   } else {
-    visible = tabActive && _healthOkTimer !== null;
+    // 正常态不再挂常驻健康条: 轻度结论用悬浮提示, 且不随切页重复弹出。
+    if (_healthOkTimer) { clearTimeout(_healthOkTimer); _healthOkTimer = null; }
+    visible = false;
+    if (flash && tabActive && h) showLightHealthToast(h);
   }
   bar.style.display = visible ? '' : 'none';
   if (!visible) { bar.innerHTML = ''; return; }
@@ -8551,6 +9318,7 @@ window.libFocusArtwork = async function (aid) {
   libFilters.missing = false;
   libFilters.missingMode = '';
   libFilters.source = ''; libFilters.type = ''; libFilters.author = ''; libFilters.tag = '';
+  libFilters.authors = [];
   libFilters.tagCategory = '';
   ['#lib-f-source', '#lib-f-type', '#lib-f-anomaly', '#lib-f-tagcat'].forEach(id => { const el = $(id); if (el) el.value = ''; });
   ['#lib-f-author-input', '#lib-f-tag-input'].forEach(id => { const el = $(id); if (el) el.value = ''; });
@@ -8593,6 +9361,7 @@ async function loadLibrary(opts = {}) {
   p.set('r18', libFilters.r18);
   p.set('ai', libFilters.ai || '');   // AI 作品筛选: '' 全部 / '0' 非 AI / '2' 仅 AI
   p.set('author_id', libFilters.author);
+  p.set('author_ids', (libFilters.authors || []).join(','));
   p.set('tag', libFilters.tag);
   p.set('tag_category', libFilters.tagCategory || '');
   p.set('missing', libFilters.missing ? '1' : '');
@@ -8643,6 +9412,34 @@ function _libRenderSig(items) {
          + JSON.stringify(items);
 }
 
+// 立即把当前桌面图块与已打开的壁纸详情图换成占位 (不等网络回包)
+function maskWallThumbPixels() {
+  document.querySelectorAll('#wall-card .wall-thumb, #lib-modal img.wf-detail-img')
+    .forEach((im) => { im.setAttribute('src', R18_MASK_SVG); });
+}
+
+// 切到开启安全模式: 先用占位重画当前壁纸列表/图块, 再等启用态分级回来。
+function safemodeBeginPending() {
+  safemodePending = true;
+  try { maskWallThumbPixels(); } catch (e) { /* 页面未打开时忽略 */ }
+  try {
+    if (typeof WFD !== 'undefined' && WFD && $('#wf-result')) wallFilesPaint();
+  } catch (e) { /* 壁纸页未初始化 */ }
+}
+
+// 启用态列表已到手: 结束占位过渡, 按新分级重画并刷新当前桌面图块。
+function safemodeSettlePending() {
+  if (!safemodePending) return;
+  safemodePending = false;
+  try {
+    if (typeof WFD !== 'undefined' && WFD && $('#wf-result')) wallFilesPaint();
+  } catch (e) { /* 忽略 */ }
+  try {
+    wallKey = '';
+    if ($('#wall-card') && wallData) wallRefresh({ deep: false });
+  } catch (e) { /* 忽略 */ }
+}
+
 // 打码态一变, **所有渲染过缩略图的视图**都得按新状态重画一遍。
 // 只刷图库是不够的: 搜索结果 / 回收站 / 反搜列表 / 对账台 也都画缩略图。
 // (症状: 关了安全模式切回来还是打码的, 刷新也没用。)
@@ -8661,8 +9458,26 @@ async function refreshAllThumbViews() {
   if (isTabActive('reverse') && typeof loadReverseStatus === 'function') {
     jobs.push(loadReverseStatus());
   }
-  // 壁纸管理页也在画缩略图: 已经加载过数据就按新打码态就地重画 (没数据什么都不做)
-  if (WFD && $('#wf-result')) wallFilesPaint();
+  // 壁纸管理页也在画缩略图。开启安全模式时: 先立刻用占位撤下旧像素, 再重拉启用态分级;
+  // 关闭时用现有数据就地重画。当前桌面图块/已打开详情也一起处理。
+  if (WFD && $('#wf-result')) {
+    if (safemode) {
+      safemodeBeginPending();
+      jobs.push(wallFilesLoad());
+    } else {
+      safemodePending = false;
+      wallFilesPaint();
+      wallKey = '';
+      jobs.push(wallRefresh({ deep: false }));
+    }
+  } else if (safemode) {
+    maskWallThumbPixels();
+    wallKey = '';
+    jobs.push(wallRefresh({ deep: false }));
+  } else if (wallData) {
+    wallKey = '';
+    jobs.push(wallRefresh({ deep: false }));
+  }
   await Promise.allSettled(jobs);
 }
 
@@ -10126,9 +10941,11 @@ function syncLibSelUI() {
     const fully = all.length > 0 && checkedN === all.length;
     const partly = checkedN > 0 && !fully;
     selAllBtn.classList.toggle('active', fully);
-    const icon = $('#lib-sel-all-icon');
-    if (icon) icon.textContent = fully ? '☑' : partly ? '⊟' : '☐';
+    selAllBtn.classList.toggle('is-partial', partly);
     selAllBtn.setAttribute('aria-pressed', fully ? 'true' : partly ? 'mixed' : 'false');
+    const text = $('#lib-sel-all-text');
+    if (text) text.textContent = fully ? '取消全选' : '全选';
+    selAllBtn.title = fully ? '取消选择本页' : '全选本页';
   }
   // 未选中时整行操作栏收起, 顶部只留搜索/视图/展开 (2026-11-17)
   const selBox = document.querySelector('#tab-library .management-selection');
@@ -10497,12 +11314,20 @@ async function loadTrashBadge() {
 
 async function loadTrash() {
   if (trashKind === 'wallpaper') return wallTrashLoad();
+  // 切页/切回收站视图会各自发起请求: 迟到回包只允许写它发起时的那个视图,
+  // 否则会把后来切到的壁纸回收站内容整个覆盖掉 (显示成空/别的列表)。
+  const kindAtStart = trashKind;
   const cont = $('#trash-result');
   if (!cont) return;
   cont.innerHTML = '<div class="hint">加载中…</div>';
   let r;
-  try { r = await api('/api/library/trash/list?kind=' + trashKind); }
-  catch (e) { cont.innerHTML = '<div class="hint">加载失败：' + esc(e.message) + '</div>'; return; }
+  try { r = await api('/api/library/trash/list?kind=' + kindAtStart); }
+  catch (e) {
+    if (kindAtStart !== trashKind) return;
+    cont.innerHTML = '<div class="hint">加载失败：' + esc(e.message) + '</div>';
+    return;
+  }
+  if (kindAtStart !== trashKind) return;
   const items = (r && r.items) || [];
   _trashListCount = items.length;
   const tot = $('#trash-total');
@@ -10526,10 +11351,9 @@ async function loadTrash() {
 function _trashArtworkHtml(items) {
   const rows = items.map(x => {
     const id = esc(x.artwork_id);
-    // 缩略图必须走 imgSrc: 安全模式下 R18 会被换成占位图。
-    // (第一版这里直接写 x.thumb 的真实地址, 等于让回收站成了打码的漏网口子 —— 2026-09-17 修)
+    // 回收站分级可能未知或与重复哈希冲突 → 用 safeThumb, 只有明确普通才加载真实图。
     const thumb = x.thumb
-      ? `<img src="${esc(imgSrc(x.thumb, x))}" class="trash-thumb" loading="lazy" alt="">`
+      ? `<img src="${esc(safeThumb(x.thumb, { is_r18: x.is_r18 }))}" class="trash-thumb" loading="lazy" alt="">`
       : '<span class="hint">无图</span>';
     return `<tr>
       <td>${thumb}</td>
@@ -10553,7 +11377,7 @@ function _trashPageHtml(items) {
     const aid = esc(x.artwork_id);
     const pn = Number(x.page_num) || 0;
     const thumb = x.thumb
-      ? `<img src="${esc(imgSrc(x.thumb, x))}" class="trash-thumb" loading="lazy" alt="">`
+      ? `<img src="${esc(safeThumb(x.thumb, { is_r18: x.is_r18 }))}" class="trash-thumb" loading="lazy" alt="">`
       : '<span class="hint">无图</span>';
     return `<tr>
       <td>${thumb}</td>
@@ -15260,6 +16084,7 @@ async function refreshAuth() {
   } catch (e) { /* 状态读取失败按未登录处理 */ }
 
   const name = account && account.name;
+  authorsOnAccountChanged(account && account.user_id);
   const avatarUrl = account && account.avatar ? '/api/auth/avatar' : '';
   const avatarHtml = loggedIn
     ? (avatarUrl ? `<img src="${avatarUrl}" alt="" class="ac-avatar-img">` : '🙂')
@@ -16146,13 +16971,27 @@ function bind() {
 
   // 作者管理页
   initAuthorsToolbarLayout();
-  $('#authors-search-btn').addEventListener('click', () => loadAuthors());
-  $('#authors-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAuthors(); });
-  // 作者搜索框小叉叉: 清空文本后重新加载 (状态/来源筛选保留)
-  attachInputClear($('#authors-search-input'), () => loadAuthors());
-  ['#authors-f-status', '#authors-f-source'].forEach(sel => {
-    $(sel).addEventListener('change', () => loadAuthors());
+  $('#authors-search-btn').addEventListener('click', () => {
+    authorsResetShiftAnchor(); loadAuthors();
   });
+  $('#authors-search-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { authorsResetShiftAnchor(); loadAuthors(); }
+  });
+  // 作者搜索框小叉叉: 清空文本后重新加载 (状态/来源筛选保留)
+  attachInputClear($('#authors-search-input'), () => {
+    authorsResetShiftAnchor(); loadAuthors();
+  });
+  ['#authors-f-status', '#authors-f-source'].forEach(sel => {
+    $(sel).addEventListener('change', () => {
+      authorsResetShiftAnchor(); loadAuthors();
+    });
+  });
+  // 统一点击处理: 普通/Shift/键盘 Space 都走同一套勾选逻辑
+  const authorsResult = $('#authors-result');
+  if (authorsResult) {
+    authorsResult.addEventListener('click', authorsPickClick);
+    authorsResult.addEventListener('keydown', authorsPickKeydown);
+  }
 
   $('#reverse-run').addEventListener('click', () => runReverse(false));
   $('#reverse-run-sel').addEventListener('click', () => runReverse(true));
@@ -16829,6 +17668,8 @@ function bind() {
     const navItems = (nav && Array.isArray(nav.items) && nav.items.length) ? nav.items : null;
     let navIdx = (nav && Number.isInteger(nav.index) && nav.index >= 0) ? nav.index : -1;
     let idx = 0, seq = 0, vis = 0, curNw = 0, curNh = 0, curPg = null;
+    // 打开期间切到安全模式: 这份查看器不再信任旧分级, 在本窗口内一律占位 (重开才按新分级)。
+    let sfForcedMask = false;
 
     const lb = document.createElement('div');
     lb.id = 'lightbox';
@@ -16917,8 +17758,9 @@ function bind() {
     // 安全模式 + R18: **不返回真实地址**, 一律给占位图 —— 浏览器从不请求 R18 像素;
     // 用户在弹窗里点「 显示」才把该张标记为已解锁 (pg._reveal), 此时才去加载原图。
     const urlsOf = (pg) => {
-      if (safemode && (pg.is_r18 || (pages[0] && pages[0].is_r18 || cur.is_r18))
-          && !pg._reveal) return { t: R18_MASK_SVG, f: R18_MASK_SVG };
+      if (safemode && (sfForcedMask || pg.is_r18
+          || (pages[0] && pages[0].is_r18 || cur.is_r18)) && !pg._reveal)
+        return { t: R18_MASK_SVG, f: R18_MASK_SVG };
       const raw = (pg.url || (pg.image_urls || [])[0] || '').trim();
       if (!raw) return { t: '', f: '' };
       if (raw.startsWith('/api/')) {
@@ -16979,12 +17821,25 @@ function bind() {
     // 不摘 window 监听的话, 关窗后 resize 与方向键还会继续响应。
     const closeLb = () => {
       window.removeEventListener('resize', onWinResize);
+      window.removeEventListener('vixiq:safemode', onSafeMode);
       if (z) z.teardown();
       document.removeEventListener('keydown', onKey);
       if (window._jpgConvert) closeLibModal();   // 查看器关了, 转换弹窗/在途预览一起收掉
       cancelPending();   // 关窗时把没下完的图也停掉 (手机流量/连接都省下来)
       lb.remove();
     };
+
+    // 打开大图后开启安全模式: 立刻收回已解锁状态并按新分级重画, 不再保留真实像素。
+    const onSafeMode = (ev) => {
+      if (!(ev && ev.detail && ev.detail.enabled)) return;
+      sfForcedMask = true;
+      pages.forEach(p => { p._reveal = false; });
+      if (cur) cur._reveal = false;
+      // 立即撤下当前可见像素, 再按占位重画 (不等任何网络回包)
+      lay.forEach(el => el.classList.remove('show'));
+      showPage(idx);
+    };
+    window.addEventListener('vixiq:safemode', onSafeMode);
 
     if (jpgBtn) {
       jpgBtn.addEventListener('click', (ev) => {
@@ -17378,7 +18233,11 @@ function bind() {
       + '<button class="lightbox-prev hidden" title="上一页 (←)">‹</button>'
       + '<button class="lightbox-next hidden" title="下一页 (→)">›</button>'
       + '<div class="lightbox-img-wrap">'
+      + '<div class="lb-loading">'
       + '<div class="lb-spinner"></div>'
+      + '<span class="lb-loading-text"></span>'
+      + '<button class="lb-retry" type="button" title="重新加载当前页">重试</button>'
+      + '</div>'
       + '<img class="lightbox-img lb-layer" alt="">'
       + '<img class="lightbox-img lb-layer" alt="">'
       + '<button class="lightbox-reveal hidden" title="查看原图">🔒 显示</button>'
@@ -17401,7 +18260,9 @@ function bind() {
 
     const wrap = lb.querySelector('.lightbox-img-wrap');
     const lay = lb.querySelectorAll('.lightbox-img.lb-layer');
-    const spinner = lb.querySelector('.lb-spinner');
+    const loadingBox = lb.querySelector('.lb-loading');
+    const loadingText = lb.querySelector('.lb-loading-text');
+    const retryBtn = lb.querySelector('.lb-retry');
     const revealBtn = lb.querySelector('.lightbox-reveal');
     const lbTitle = lb.querySelector('.lb-title');
     const lbMeta = lb.querySelector('.lb-meta');
@@ -17463,39 +18324,61 @@ function bind() {
       onNext: () => showPage(idx + 1),
     });
 
-    // 把 url 放隐藏层, 解码完成才切可见性 (与本地 Lightbox 同一套双叠层, 无空白帧)
-    const swapLayer = (url, token, st, isFull, done) => {
-      if (!url) { if (done) done(null); return; }
+    // 当前页加载状态: 每次 showPage 换 token, 旧回包 (成功/失败) 一律作废。
+    // 关闭弹窗也递增 token, 迟到的图片回调不得再改界面或重新显示。
+    let closed = false;
+
+    // 加载完成指示: 转圈 + 「正在加载第 N 页」；失败时换成错误文案 + 重试按钮
+    const setLoading = (text) => {
+      loadingBox.hidden = false;
+      loadingBox.classList.remove('is-error');
+      loadingText.textContent = text || '';
+    };
+    const hideLoading = () => { loadingBox.hidden = true; };
+    const showLoadError = (text) => {
+      loadingBox.hidden = false;
+      loadingBox.classList.add('is-error');
+      loadingText.textContent = text;
+    };
+
+    // 把 url 放隐藏层; 必须解码成功且自然尺寸有效才算可用, 失败回调 false。
+    // 新图就绪前不会撤下当前可见层, 由调用方按「换页/同页切原图」决定是否先隐藏。
+    const loadIntoLayer = (url, token, view, isFull, done) => new Promise((resolve) => {
+      if (!url) { resolve(false); return; }
       const pre = new Image();
+      let settled = false;
+      const finish = (ok) => { if (settled) return; settled = true; resolve(ok); };
+      const stale = () => closed || token !== seq;
       const render = () => {
-        if (token !== seq) return;
+        if (stale()) { finish(false); return; }
+        if (!(pre.naturalWidth > 0 && pre.naturalHeight > 0)) { finish(false); return; }
         const hid = 1 - vis;
         const im = lay[hid];
-        if (im.getAttribute('src') !== url) im.src = url;
-        const showIt = () => {
-          if (token !== seq || im.getAttribute('src') !== url) return;
-          if (isFull) st.fullShown = true;
-          else if (st.fullShown) return;
+        const reveal = () => {
+          if (stale()) { finish(false); return; }
+          if (!(im.naturalWidth > 0 && im.naturalHeight > 0)) { finish(false); return; }
+          if (isFull) view.fullShown = true;
+          else if (view.fullShown) { finish(false); return; }
           im.classList.add('show');
           lay[vis].classList.remove('show');
           vis = hid;
-          spinner.style.display = 'none';
           if (done) done(im);
-          window.setTimeout(() => {
-            if (token === seq && !lay[1 - vis].classList.contains('show')
-                && lay[1 - vis].getAttribute('src')) lay[1 - vis].removeAttribute('src');
-          }, 300);
+          finish(true);
         };
-        if (im.complete) showIt();
-        else { im.onload = showIt; im.onerror = () => { if (token === seq) showIt(); }; }
+        if (im.getAttribute('src') !== url) im.src = url;
+        if (im.complete) reveal();
+        else {
+          im.onload = reveal;
+          im.onerror = () => { if (stale()) { finish(false); return; } finish(false); };
+        }
       };
       pre.onload = () => {
-        if (token !== seq) return;
+        if (stale()) { finish(false); return; }
         Promise.resolve(pre.decode ? pre.decode() : undefined).catch(() => {}).then(render);
       };
-      pre.onerror = render;
+      pre.onerror = () => finish(false);
       pre.src = url;
-    };
+    });
 
     // 远端图一律走 /api/img 防盗链代理 (i.pximg.net 不带 Referer 会 403)
     const proxied = (u) => u ? imgSrc(u, {}) : '';
@@ -17519,6 +18402,10 @@ function bind() {
       idx = (i + pages.length) % pages.length;
       const token = ++seq;
       const pg = pages[idx];
+      const pgNo = idx + 1;
+      // 同页切「低清 ↔ 原图」: 保留当前可见版本, 只显示加载反馈; 换页则立即撤下上一张
+      const keepVisible = idx === prevIdx && !!lay[vis].classList.contains('show');
+      const view = { fullShown: false };
       const needBlur = !!(safemode && isR18 && !pg._reveal);
       lay.forEach((el) => el.classList.toggle('blur-r18', needBlur));
       revealBtn.classList.toggle('hidden', !needBlur);
@@ -17531,15 +18418,34 @@ function bind() {
       btnNext.classList.toggle('hidden', pages.length <= 1);
       lbFile.textContent = (pg.width && pg.height) ? pg.width + '×' + pg.height : '';
       if (pg.width && pg.height) sizeWrap(pg.width, pg.height);
+      if (!keepVisible) lay.forEach((el) => el.classList.remove('show'));
       const { t, f } = urlsOf(pg);
-      const st = { fullShown: false };
+      const hiDifferent = !!(f && f !== t);
       const fitFrom = (im) => { if (im && im.naturalWidth) sizeWrap(im.naturalWidth, im.naturalHeight); };
-      spinner.style.display = '';
-      swapLayer(t, token, st, false, fitFrom);
-      if (hiOn) swapLayer(f, token, st, true, (im) => {
+      setLoading('正在加载第 ' + pgNo + ' 页');
+      // 一次只加载一个层, 避免低清/原图同时写同一个隐藏层互相覆盖。
+      // 显式开了「显示原图」就优先原图; 默认低清; 首选版本失败再试另一个版本。
+      const firstIsFull = !!(hiOn && hiDifferent);
+      const firstUrl = firstIsFull ? f : t;
+      const secondUrl = hiDifferent ? (firstIsFull ? t : f) : '';
+      const firstP = loadIntoLayer(firstUrl, token, view, firstIsFull, (im) => {
         fitFrom(im);
-        if (im && im.naturalWidth) lbFile.textContent = im.naturalWidth + '×' + im.naturalHeight;
+        if (firstIsFull && im && im.naturalWidth) {
+          lbFile.textContent = im.naturalWidth + '×' + im.naturalHeight;
+        }
       });
+      (async () => {
+        const firstOk = await firstP;
+        if (closed || token !== seq) return;
+        if (firstOk) { hideLoading(); return; }
+        if (secondUrl) {
+          const secondOk = await loadIntoLayer(secondUrl, token, view, false, fitFrom);
+          if (closed || token !== seq) return;
+          if (secondOk) { hideLoading(); return; }
+        }
+        if (keepVisible) { hideLoading(); return; }   // 同页切原图失败: 保留普通版
+        showLoadError('第 ' + pgNo + ' 页加载失败');
+      })();
       // 换页才收缩放; 同一页切「低清 ↔ 原图」保留放大状态 —— 那正是要 1:1 比清晰度的场合
       if (z.isZoom() && idx !== prevIdx) z.zoomTo(false);
       syncStripCur();
@@ -17643,6 +18549,8 @@ function bind() {
     };
 
     const closeLb = () => {
+      closed = true;
+      seq++;              // 关闭后迟到的加载成功/失败不得再更新界面
       window.removeEventListener('resize', onResize);
       z.teardown();       // 摘掉放大/平移那几个 window 监听 (不摘会在关窗后继续响应鼠标)
       document.removeEventListener('keydown', onKey);
@@ -17662,6 +18570,10 @@ function bind() {
       if (pages[idx]) pages[idx]._reveal = true;
       showPage(idx);
       renderStrip();
+    });
+    retryBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      showPage(idx);      // 只重试当前页; token 机制会作废这次之前的迟到回包
     });
     btnPrev.addEventListener('click', (ev) => { ev.stopPropagation(); showPage(idx - 1); });
     btnNext.addEventListener('click', (ev) => { ev.stopPropagation(); showPage(idx + 1); });
@@ -17713,7 +18625,7 @@ function bind() {
     try {
       data = await api('/api/artwork/' + encodeURIComponent(aid) + '/pages');
     } catch (e) {
-      spinner.style.display = 'none';
+      hideLoading();
       hiBtn.classList.add('hidden');
       dlBtn.classList.add('hidden');
       z.setBlocked(true);   // 没图可放, 别留一句「点击图片放大」
@@ -17722,7 +18634,7 @@ function bind() {
     }
     // 没登录: 明确说清原因 + 只留「🔗 原网页」(不要一个空白弹窗)
     if (!data || data.status === 'need_login') {
-      spinner.style.display = 'none';
+      hideLoading();
       hiBtn.classList.add('hidden');
       dlBtn.classList.add('hidden');
       z.setBlocked(true);
@@ -17731,7 +18643,7 @@ function bind() {
       return;
     }
     if (data.status !== 'ok' || !Array.isArray(data.pages) || !data.pages.length) {
-      spinner.style.display = 'none';
+      hideLoading();
       hiBtn.classList.add('hidden');
       dlBtn.classList.add('hidden');
       z.setBlocked(true);
