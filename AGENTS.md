@@ -1,11 +1,18 @@
 # AGENTS.md · 接手须知
 
-> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**源码 / `dist/vixiq` / 安装版均为 `20261204ad`（built_at 2026-12-07 02:36:46，7810 健康）。v1.1.0 正在收尾发布（GitHub 标签将移动到当前提交并附 Windows 发布包）。**
+> 给后续接手本项目的 Codex / 其他代理看。最后更新 2026-12-07。**v1.1.0 已发布（GitHub Release 附 Windows 包）；源码 / `dist/vixiq` / 安装版为 `20261204ad`（built_at 2026-12-07 02:36:46，7810 健康）。**
 > 产品面向普通用户的说明在 [README.md](README.md)，历史排障在 [DEBUG_HISTORY.md](DEBUG_HISTORY.md)，
 > 表结构在 [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)，版本记录在 [CHANGELOG.md](CHANGELOG.md)。
 > 思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。思考要用中文。
 
 ---
+
+## 20261207 v1.1.0 发布收尾
+
+- 版本：`v1.1.0` annotated 标签已从旧的「准备 v1.1.0」提交移动到 `c5fd322`；CHANGELOG 1.1.0 更新为 2026-12-07，补入壁纸首屏提速、安全模式单张显示/已失效作品、作者 Shift 多选、三管理页手势与图库轻提示。
+- Release：<https://github.com/goderror/vixiq/releases/tag/v1.1.0>，附件 `vixiq-v1.1.0-win64.zip`（126,814,081 字节，state=uploaded）。发布包用 `VIXIQ_RELEASE=1` 单独构建，已核对无 `to-top*` 版权立绘、无 `config/`；7814 隔离验收 frontend `20261204ad` 与健康通过，验收后已恢复安装版 7810。
+- 清理：回滚资料只保留 `publish-20261204ac-*` 与 `publish-20261204ad-*` 两个清单（6 个 blob，28.0MB）；删除旧清单 16 份与未引用 blob 153 个（183.2MB）。另删除 `pack-build` / `release-build` / `release-dist`、旧候选 `packages/20261204k` 与 `smoke_*` 临时目录；保留 `packages/vixiq` 最新候选与发布 zip。
+- 发布包不内置用户配置和数据；首次启动在程序目录生成 `config/user.json`。
 
 ## 20261204ad 已失效作品不再一律打码（源码 `20261204ad`）
 
