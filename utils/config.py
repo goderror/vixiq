@@ -7,12 +7,18 @@ default.json 在只读资源区(打包进 exe),user.json 在可写区(用户可�
 """
 import copy
 import json
+import os
+import tempfile
+import threading
 
 from utils import paths
 
+# 主程序与各路由共用。锁覆盖读取、合并和替换，避免并发保存抹掉别的设置。
+_CONFIG_LOCK = threading.Lock()
+
 
 # 启动器形态的可选项 (2026-09-24 · 托盘常驻): default.json 的 launcher 节、
-# 本文件的兜底、web/server.py 的 /api/launcher 接口、utils/tray.py 的托盘行为
+# 本文件的兜底、web/settings.py 的 /api/launcher 接口、utils/tray.py 的托盘行为
 # 都读这一份, 免得四处键名各写一遍迟早漂。
 LAUNCHER_DEFAULTS = {
     "tray_enabled": True,            # 双击 exe 后常驻右下角托盘
@@ -205,42 +211,60 @@ def ingest_auto_png(cfg: "dict | None" = None) -> bool:
         return False
 
 
+def _read_overrides(user_path) -> dict:
+    """支持 Windows 编辑器写入的 UTF-8 BOM。只有文件不存在时才按空配置处理。"""
+    try:
+        with open(user_path, "r", encoding="utf-8-sig") as f:
+            existing = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(existing, dict):
+        raise ValueError("user.json 顶层须为 JSON 对象")
+    return existing
+
+
 def load_config() -> dict:
     """读 default.json 作底,合并 user.json(若存在)。user.json 损坏则退回默认。"""
     default_path = paths.resource("default.json")
     with open(default_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    user_path = paths.user_config_path()
-    if user_path.exists():
-        try:
-            # utf-8-sig 而非 utf-8: Windows 记事本/PowerShell 写出的 UTF-8 常带 BOM(EF BB BF),
-            # 而 json.load 会把 BOM 当非法字符 → 抛 JSONDecodeError → 这里静默退回默认配置。
-            # 后果极重: 端口回落、data_root_override 丢失 → 用户看到「cookie 没了、数据库不见了」
-            # (2026-09-17 真实事故: dist/config/user.json 带 BOM, exe 跑成 7790 + 空库)。
-            with open(user_path, "r", encoding="utf-8-sig") as f:
-                user_cfg = json.load(f)
-            cfg = _deep_merge(cfg, user_cfg)
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"[config] user.json 读取失败,使用默认配置: {e}")
+    try:
+        with _CONFIG_LOCK:
+            user_cfg = _read_overrides(paths.user_config_path())
+        cfg = _deep_merge(cfg, user_cfg)
+    except (ValueError, OSError) as e:
+        print(f"[config] user.json 读取失败,使用默认配置: {e}")
     return _canonicalize(cfg)
 
 
 def save_user_config(updates: dict) -> None:
-    """把用户改动合并写回 user.json(保留已有键,深度合并)。"""
-    user_path = paths.user_config_path()
-    existing: dict = {}
-    if user_path.exists():
+    """只合并用户改动。读取或写入失败时保留原件并向调用方报错。"""
+    with _CONFIG_LOCK:
+        user_path = paths.user_config_path()
         try:
-            # 同 load_config: 容忍 BOM, 否则在设置页保存任何一项都会把带 BOM 的
-            # user.json 读成 {} → F 盘重定向等全部覆盖项被静默抹掉。
-            with open(user_path, "r", encoding="utf-8-sig") as f:
-                existing = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            existing = {}
-    merged = _deep_merge(existing, updates)
-    with open(user_path, "w", encoding="utf-8") as f:
-        json.dump(merged, f, ensure_ascii=False, indent=2)
+            existing = _read_overrides(user_path)
+        except ValueError as exc:
+            raise ValueError("user.json 格式错误，已保留原配置，请修复后重试") from exc
+        merged = _deep_merge(existing, updates)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=user_path.parent,
+                prefix=".user-", suffix=".tmp", delete=False,
+            ) as f:
+                tmp = f.name
+                json.dump(merged, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, user_path)
+        except Exception:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            raise
 
 
 def onboarding_needed() -> bool:

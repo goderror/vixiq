@@ -213,35 +213,11 @@ def scan_wall_dir(db_factory, wall_dir, img_root: "Path | None" = None,
                 rec["confidence"] = round(score, 3)
 
         # 壁纸夹里已经不存在的文件: 记录一并清掉 (只动 DB, 不碰磁盘)
+        # upsert + 删除过期行由 store 在同一个事务里完成 (方法自带事务, 这里不再包 with)
         alive = {r["file_name"] for r in keep}
         gone = [n for n in prev if n not in alive]
-        with db.conn:
-            db.conn.executemany(
-                "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
-                "change_token, artwork_id, page_num, source_artwork_id, source_page_num, "
-                "match_kind, confidence, scanned_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
-                "size=excluded.size, md5=excluded.md5, width=excluded.width, "
-                "height=excluded.height, change_token=excluded.change_token, "
-                "artwork_id=excluded.artwork_id, "
-                "page_num=excluded.page_num, "
-                "source_artwork_id=excluded.source_artwork_id, "
-                "source_page_num=excluded.source_page_num, "
-                "match_kind=excluded.match_kind, "
-                "confidence=excluded.confidence, scanned_at=excluded.scanned_at",
-                [(r["file_name"], r["dir"], r["mtime"], r["size"], r["md5"],
-                  r["width"], r["height"], r.get("change_token"),
-                  r["artwork_id"], r["page_num"],
-                  r.get("source_artwork_id"), r.get("source_page_num"),
-                  r.get("match_kind"), r.get("confidence"), r.get("scanned_at"))
-                 for r in keep])
-            if gone:
-                db.conn.executemany(
-                    "DELETE FROM wallpaper_files WHERE file_name=?",
-                    [(n,) for n in gone])
-
-    stats["removed"] = len(gone)
+        db.replace_wallpaper_file_indices(keep, gone)
+        stats["removed"] = len(gone)
     stats["seconds"] = _fmt_sec(time.time() - t0)
     for r in keep:
         if r.get("artwork_id"):
@@ -367,23 +343,13 @@ def upsert_wall_file(db, wall_dir, path: Path, artwork_id: str, page_num: "int |
     except Exception:
         wh = (0, 0)
     now_txt = time.strftime("%Y-%m-%d %H:%M:%S")
-    with db.conn:
-        db.conn.execute(
-            "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
-            "change_token, artwork_id, page_num, match_kind, confidence, scanned_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
-            "size=excluded.size, md5=excluded.md5, width=excluded.width, "
-            "height=excluded.height, change_token=excluded.change_token, "
-            "artwork_id=excluded.artwork_id, "
-            "page_num=excluded.page_num, match_kind=excluded.match_kind, "
-            "confidence=excluded.confidence, scanned_at=excluded.scanned_at",
-            (p.name, str(wall_dir), st.st_mtime, st.st_size, md5_cached(p),
-             wh[0], wh[1], file_change_token(p), str(artwork_id), page_num, match_kind,
-             float(confidence), now_txt))
+    # 文件属性/token/md5 在这里准备好, 写库语句与事务由 store 负责
+    db.upsert_wallpaper_file_index(
+        (p.name, str(wall_dir), st.st_mtime, st.st_size, md5_cached(p),
+         wh[0], wh[1], file_change_token(p), str(artwork_id), page_num, match_kind,
+         float(confidence), now_txt))
 
 
 def forget_wall_file(db, file_name: str) -> None:
     """文件被移出壁纸夹后, 把索引里那条删掉 (只动 DB)。"""
-    with db.conn:
-        db.conn.execute("DELETE FROM wallpaper_files WHERE file_name=?", (str(file_name),))
+    db.forget_wallpaper_file_index(str(file_name))

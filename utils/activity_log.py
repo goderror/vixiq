@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from utils import paths
 _LOCK = threading.Lock()
 _BUF: "list[str]" = []
 _STATE = {"started": False, "last_retention": 0.0, "dropped": 0}
+_LOG_FILE = re.compile(r"activity-(\d{4}-\d{2}-\d{2})(?:\.([1-9]\d{0,2}))?\.log")
 
 # 默认值 (可被 config 的 activity_log 节覆盖; 见 utils/config._canonicalize)
 DEFAULTS = {"enabled": True, "console": True, "max_mb": 8, "keep_days": 7}
@@ -77,9 +80,8 @@ def _cleanup_old(ts: datetime, keep_days: int) -> None:
         return
     cutoff = (ts - timedelta(days=keep_days)).strftime("%Y-%m-%d")
     for p in _dir().glob("activity-*.log"):
-        name = p.name[len("activity-"):]
-        day = name[:10]
-        if len(day) == 10 and day < cutoff:
+        match = _LOG_FILE.fullmatch(p.name)
+        if match and match[1] < cutoff:
             try:
                 p.unlink()
             except OSError:
@@ -130,12 +132,12 @@ def _flusher() -> None:
 
 
 def start() -> None:
-    """启动后台落盘线程 (幂等; 由 server 启动时调一次)。"""
+    """启动后台落盘线程。启动失败不置位，下次创建应用可重试。"""
     with _LOCK:
         if _STATE["started"]:
             return
+        threading.Thread(target=_flusher, name="activity-log", daemon=True).start()
         _STATE["started"] = True
-    threading.Thread(target=_flusher, name="activity-log", daemon=True).start()
 
 
 def log(kind: str, message: str, **fields) -> None:
@@ -180,27 +182,28 @@ def flush() -> None:
 
 
 def tail(n: int = 200, day: "str | None" = None) -> dict:
-    """读最近 n 行 (跨当天所有滚动文件, 新→旧拼好再取尾部)。供 /api/activity/tail。"""
+    """按分卷编号从新到旧读取，返回的行按时间正序，最后一行最新。"""
     try:
         n = max(1, min(int(n), 5000))
     except (TypeError, ValueError):
         n = 200
     flush()
-    d = _dir()
-    if not d.is_dir():
-        return {"day": day or datetime.now().strftime("%Y-%m-%d"), "lines": [], "files": []}
-    if day:
-        files = sorted(d.glob(f"activity-{day}*.log"))
-    else:
-        allf = sorted(d.glob("activity-*.log"))
-        days = sorted({p.name[len("activity-"):][:10] for p in allf})
-        day = days[-1] if days else datetime.now().strftime("%Y-%m-%d")
-        files = [p for p in allf if p.name.startswith(f"activity-{day}")]
-    out: "list[str]" = []
-    for p in files:
+    # day 仅用于等值筛选。主文件是第 1 卷，文件名的字典序会把 .10 排到 .2 前。
+    volumes = {}
+    for p in _dir().glob("activity-*.log"):
+        match = _LOG_FILE.fullmatch(p.name)
+        if match and not p.is_symlink():
+            volumes.setdefault(match[1], []).append((int(match[2] or 1), p))
+    day = day or max(volumes, default=datetime.now().strftime("%Y-%m-%d"))
+    files = sorted(volumes.get(day, []))
+    out = deque()
+    for _, p in reversed(files):
         try:
             with p.open("r", encoding="utf-8", errors="replace") as f:
-                out.extend(f.read().splitlines())
+                lines = deque((line.rstrip("\n") for line in f), maxlen=n - len(out))
         except OSError:
             continue
-    return {"day": day, "lines": out[-n:], "files": [p.name for p in files]}
+        out.extendleft(reversed(lines))
+        if len(out) == n:
+            break
+    return {"day": day, "lines": list(out), "files": [p.name for _, p in files]}

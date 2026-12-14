@@ -192,8 +192,16 @@ python -B -m venv .venv
 
 ## 开发
 
-- **测试**：`.venv\Scripts\python.exe -m autotest.smoke_all`，报告写入 `autotest/SMOKE_REPORT.md`。
-- **临时诊断脚本**：统一放在 `autotest/_live_*.py`，用后删除。
+- **测试**：验收前请使用隔离的数据目录与模拟账号；在项目根目录执行：
+
+  ```powershell
+  .\.venv\Scripts\python.exe -m unittest discover -s autotest -t . -p "test_*.py"
+  .\.venv\Scripts\python.exe -m autotest.smoke_all
+  ```
+
+  报告写入 `autotest/SMOKE_REPORT.md`。
+- **临时诊断脚本**：本机临时诊断统一放在 `_dev_runtime/diagnostics/`，不要提交。
+- **后端开发**：见 [后端开发规范](docs/BACKEND_GUIDE.md)。
 - **文档**：功能变化同步更新 README，版本级变化记入 [CHANGELOG.md](CHANGELOG.md)。
 
 ---

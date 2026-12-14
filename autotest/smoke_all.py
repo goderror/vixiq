@@ -33,10 +33,13 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import py_compile
 import queue as _queue
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -47,6 +50,7 @@ from typing import Callable
 
 # ---- 路径常量 ----
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_EXPECTED_FRONTEND_VERSION = "20261214c"
 REPORT_PATH = PROJECT_ROOT / "autotest" / "SMOKE_REPORT.md"
 LOCK_PATH = PROJECT_ROOT / "autotest" / "_running.lock"
 assert (PROJECT_ROOT / "main.py").is_file(), (
@@ -159,20 +163,21 @@ class SuiteResult:
 def t1_syntax_check_all() -> None:
     """T1: 全项目 .py 递归 py_compile"""
     bad: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(PROJECT_ROOT):
-        # 跳过虚拟环境 / 缓存 / 打包产物
-        rel = Path(dirpath).relative_to(PROJECT_ROOT).as_posix()
-        if rel.startswith(".venv") or "__pycache__" in rel or rel.startswith("build") \
-                or rel.startswith("dist"):
-            continue
-        for fn in filenames:
-            if not fn.endswith(".py"):
+    with _SmokeTempDir(prefix="t1_compile_") as tmp:
+        for dirpath, dirnames, filenames in os.walk(PROJECT_ROOT):
+            # 跳过虚拟环境 / 缓存 / 打包产物
+            rel = Path(dirpath).relative_to(PROJECT_ROOT).as_posix()
+            if rel.startswith(".venv") or "__pycache__" in rel or rel.startswith("build") \
+                    or rel.startswith("dist"):
                 continue
-            p = Path(dirpath) / fn
-            try:
-                py_compile.compile(str(p), doraise=True)
-            except py_compile.PyCompileError as e:
-                bad.append(str(e))
+            for fn in filenames:
+                if not fn.endswith(".py"):
+                    continue
+                p = Path(dirpath) / fn
+                try:
+                    py_compile.compile(str(p), cfile=str(Path(tmp) / "syntax.pyc"), doraise=True)
+                except py_compile.PyCompileError as e:
+                    bad.append(str(e))
     assert not bad, f"存在 {len(bad)} 个语法错误:\n" + "\n".join(bad[:15])
 
 
@@ -211,7 +216,7 @@ def t3_config_canonicalize() -> None:
     import tempfile
     from pathlib import Path as _P
     import utils.paths as _up
-    with tempfile.TemporaryDirectory(prefix="t3bom_") as td:
+    with _SmokeTempDir(prefix="t3bom_") as td:
         f = _P(td) / "user.json"
         f.write_bytes(b"\xef\xbb\xbf" + b'{"web": {"port": 12345}, '
                       b'"paths": {"data_root_override": "D:/vixiq-data"}}')
@@ -1037,6 +1042,27 @@ def t21_web_backend_import_and_health() -> None:
     app = create_app()
     client = app.test_client()
 
+    # 即使路由由别名或动态方式注册，其实际处理函数也必须迁出 web.server。
+    misplaced = [name for name, view in app.view_functions.items()
+                 if view.__module__ == "web.server"]
+    assert not misplaced, f"server.py 仍有直接处理请求的端点 {misplaced}"
+    for owner, endpoints in (
+        ("web.system.event_bus", ("sse_events", "api_focus")),
+        ("web.system.dirty", ("api_dirty",)),
+        ("web.system.lifecycle", ("api_heartbeat", "api_bye", "api_app_quit")),
+    ):
+        for name in endpoints:
+            assert app.view_functions[name].__module__ == owner, f"{name} 应由 {owner} 注册"
+    after = [(f.__module__, f.__name__) for f in app.after_request_funcs[None]]
+    assert after.count(("web.system.dirty", "_mark_dirty_after_write")) == 1, after
+
+    # Flask 自带的 static 端点与显式 static_files 并存，校验时按端点区分。
+    for name in ("index", "static_files", "favicon_ico", "manifest_webmanifest", "service_worker"):
+        assert app.view_functions[name].__module__ == "web.system.pages", f"{name} 应由 web.system.pages 注册"
+    guard = app.before_request_funcs[None][0]
+    assert (guard.__module__, guard.__name__) == ("web.system.access", "_guard_access"), \
+        "访问密码校验须在其他请求钩子之前执行"
+
     r = client.get("/")
     assert r.status_code == 200, r.status_code
     html = r.get_data(as_text=True)
@@ -1161,7 +1187,7 @@ def t23_web_search_api_serialize() -> None:
 def t24_sse_event_bus_bridge() -> None:
     """T24: SSE 事件总线 (EventHub + WebReporter) 把 core 事件正确广播/序列化。"""
     import queue as _q
-    from web.event_bus import EventHub, WebReporter
+    from web.system.event_bus import EventHub, WebReporter
 
     hub = EventHub()
     q = hub.subscribe()
@@ -2082,6 +2108,7 @@ def t32_thumb_cache_and_lightweight_sync() -> None:
     import shutil
     import utils.paths as upaths
     import web.server as wsrv
+    from web.media import thumb_cache
 
     tmp = Path(tempfile.mkdtemp(prefix="t32_"))
     orig_ud, orig_dr, orig_kick = upaths.user_data, upaths.data_root, wsrv._kick_metadata_fill
@@ -2119,12 +2146,12 @@ def t32_thumb_cache_and_lightweight_sync() -> None:
         assert r2.status_code == 200 and r2.get_data() == thumb_bytes
         # ①b 快路径 _thumb_cached: 缓存已就绪 → 真; 源文件不存在 → 假。
         #     启动预热靠它跳过已缓存的图 (否则每次开服务都要按 20ms/张 把全库空转一遍)
-        assert wsrv._thumb_cached(big, "img", "画师A_111/111_p0.png") is True
-        assert wsrv._thumb_cached(tmp / "img" / "画师A_111" / "nope.png",
-                                 "img", "画师A_111/nope.png") is False
+        assert thumb_cache._thumb_cached(big, "img", "画师A_111/111_p0.png") is True
+        assert thumb_cache._thumb_cached(tmp / "img" / "画师A_111" / "nope.png",
+                                        "img", "画师A_111/nope.png") is False
         # ①c 缓存路径只算不生成 (调它不应新增任何缓存文件)
         before_n = len(list((tmp / "thumbs").glob("*.jpg")))
-        wsrv._thumb_cache_path(big, "img", "画师A_111/111_p0.png")
+        thumb_cache._thumb_cache_path(big, "img", "画师A_111/111_p0.png")
         assert len(list((tmp / "thumbs").glob("*.jpg"))) == before_n
         # ② 不带 thumb → 原图字节
         r3 = client.get("/api/local-img?p=" + "画师A_111/111_p0.png")
@@ -2934,6 +2961,10 @@ def t43_unreadable_author_name_fallback() -> None:
         db.close()
 
 
+# 临时目录实现已提取到 autotest/tempdir.py (与壁纸用例共用), 这里只保留名称兼容。
+from autotest.tempdir import _SmokeTempDir
+
+
 def _case_auto_png_off(fn):
     """个别用例验证「同步只报告待转 PNG」, 必须在自动转 PNG 关闭时运行。"""
     def _wrapped():
@@ -3031,7 +3062,7 @@ def run_suite() -> SuiteResult:
     suite.add("T84", "删页即缺页: delete_pages 后 DONE→NOT_YET 且 total_pages 保留; 陈旧DONE+缺页判 partial; 删光级联 (离线)", t84_delete_page_marks_partial_and_stale_done_guard)
     suite.add("T85", "仅查看该作品: only_aid 四函数精确过滤(非LIKE) + 时间戳统一UTC空格格式 + 按修改时间排序 (离线)", t85_only_aid_filter_and_updated_sort)
     suite.add("T86", "合并产物身份纠正: 已确认外来源 merged_→ext_(pages级联/队列跟随/标题回填)+纯pixiv不动+幂等+拆分继承ext身份 (离线)", t86_merged_external_reidentify_and_junk_titles)
-    suite.add("T87", "写库必须提交: set_author_status 落库且无残留事务 + server.py 禁止绕过 store 的裸写(锁库事故) (离线)", t87_no_uncommitted_raw_writes)
+    suite.add("T87", "写库必须提交: set_author_status 落库且无残留事务 + server.py/wallpaper_admin.py/wallpaper_index.py 禁止绕过 store 的裸写(锁库事故) (离线)", t87_no_uncommitted_raw_writes)
     suite.add("T88", "体检拆分: 6 个可独立运行的检查项(清单/未知项400/单跑拿到结果/并发409), 不再一锅端白跑 (离线)", t88_check_split_steps_and_status)
     suite.add("T89", "体检报告分区: 可疑项(缺文件)/待办项(缺作者)分开 + 条目可忽略并落库/重启仍生效/可恢复 (离线)", t89_check_report_split_and_ignore)
     suite.add("T90", "任务运行记录: 运行中落盘/重启识别异常中断/按剩余步骤续跑/忽略不再提示 (离线)", t90_task_journal_interrupt_and_resume)
@@ -3085,7 +3116,7 @@ def run_suite() -> SuiteResult:
     suite.add("T138", "🧹 子进程不许闪命令窗口(2026-11-16 用户报「偶尔快速闪出黑框」): 运行时代码禁用 shell=True + subprocess.run/Popen 必须带 creationflags/startupinfo + 统一走 utils.proc (离线静态)", t138_subprocess_no_console_flash)
     suite.add("T139", "同图判重：不同图片不合并、原图/裁剪版归组、旧归属补图片页号、真实 ORB 与接口回归（12项，合成图片）", t139_wallpaper_image_duplicates)
     suite.add("T140", "已有壁纸选择：预览/当前版本/确认设置/失败重试/路径与安全模式（9项，合成图片）", t140_wallpaper_existing)
-    suite.add("T141", "壁纸管理：归属、分组、整理、回收恢复、失败回滚与路径保护（18项，合成图片）", t141_wallpaper_admin)
+    suite.add("T141", "壁纸管理：归属、分组、整理、回收恢复、失败回滚与路径保护（含回收索引清理与失败回滚，合成图片）", t141_wallpaper_admin)
     suite.add("T142", "图库操作与统计：筛选/跨页/去重/占位页/双下载入口及选择统计（隔离数据）", t142_gallery_controls)
     suite.add("T143", "三管理页共享吸顶抽屉：结构/控件唯一性、状态与控制器集成、防回跳/手动展开与焦点保护", t143_management_drawer)
     suite.add("T144", "📱 手机访问(Cloudflare 快速隧道): 默认关闭可兜底 + 地址解析只认 trycloudflare + 无访问密码拒绝开启 + 退出回收/孤儿清理/打包带上 cloudflared + 设置页与托盘入口接线 (离线)", t144_mobile_tunnel)
@@ -4016,8 +4047,11 @@ def t54_selfcheck_approval_actions() -> None:
         assert "has_local" in appjs, "反搜按钮应按「有无本地图」显示"
         assert "chkIgnore" in appjs and "/api/library/check-ignore" in appjs, \
             "待办项应能「忽略不再提示」"
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        assert '"has_local"' in srv, "后端应为 no_author 可疑项下发 has_local"
+        srv = _library_source("check_report")
+        # 真实 no_author 条目由 build_report 组装 (在 library_check_report.py 里下发 has_local)
+        assert '"no_author"' in srv and "has_local=" in srv, "后端应为 no_author 可疑项下发 has_local"
+        assert "ids_with_local" in srv and "local_path IS NOT NULL" in srv, \
+            "has_local 应来自 pages.local_path 是否有本地图"
     finally:
         wsrv._self_check_state.update(running=False, result=None)
         wsrv._check_state.update(running=None, steps={}, progress={},
@@ -4098,8 +4132,12 @@ def t55_readable_labels_and_title_repair() -> None:
 
         # ⑤ 「无信息文件名」判定: 只有纯哈希/纯顺序号/太短 才值得规范化
         srv_src = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        for token in ("_is_meaningless_filename", 'filrename', '文件名规范化'):
-            assert token in srv_src, f"server.py 缺少 {token}"
+        plans_src = (PROJECT_ROOT / "web" / "library" / "maintenance" / "library_tidy_plans.py").read_text(encoding="utf-8")
+        apply_src = (PROJECT_ROOT / "web" / "library" / "maintenance" / "library_tidy_apply.py").read_text(encoding="utf-8")
+        for token in ("_is_meaningless_filename", '文件名规范化'):
+            assert token in plans_src, f"library_tidy_plans.py 缺少 {token}"
+        assert 'filrename' in plans_src, "library_tidy_plans.py 缺少 filrename"
+        assert 'filrename' in apply_src, "library_tidy_apply.py 缺少 filrename"
         # ⑥ 前端接线静态检查: 列表用可读标签 + ID 小灰字可点击定位 + 整理预览含命名规范
         appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         for token in ("libFocusArtwork", "id-chip", "📝 命名规范"):
@@ -4113,9 +4151,11 @@ def t55_readable_labels_and_title_repair() -> None:
         # ⑧ 反向自愈已移除: 不再有「作者更正」自动改写数据库的入口
         assert "fixauthor" not in appjs, "app.js 不应再残留 fixauthor"
         assert "fixauthor" not in srv_src, "server.py 不应再残留 fixauthor"
+        assert "fixauthor" not in plans_src, "library_tidy_plans.py 不应再残留 fixauthor"
+        assert "fixauthor" not in apply_src, "library_tidy_apply.py 不应再残留 fixauthor"
         assert "toggleNameLock" not in appjs, "锁定机制已移除, 前端不应残留 toggleNameLock"
         assert "/api/library/lock-name" not in srv_src, "锁定接口已移除"
-        assert "def _artwork_label" in srv_src
+        assert "def artwork_label(" in _library_source("views")
     finally:
         upaths.user_data = orig_ud
         upaths.data_root = orig_dr
@@ -4129,7 +4169,8 @@ def t56_waifu2x_special_format() -> None:
     import tempfile
     import shutil
     from db.store import PixivDatabase, WSt, PSt
-    from web.server import _normalize_waifu_tail, _WAIFU_TAIL_RE, _tidy_build_plans, _tidy_apply_plans
+    from web.library.maintenance.library_tidy_plans import _normalize_waifu_tail, _WAIFU_TAIL_RE
+    from web.server import _tidy_build_plans, _tidy_apply_plans
 
     # ① 归一化函数: 各种畸形/已规范写法 → 统一写法
     for tail, want in (
@@ -4285,7 +4326,7 @@ def t57_deleted_flag_is_a_field() -> None:
 
         # ⑦ 全项目不应再有「靠标题前缀判断已删除」的筛选条件
         #   (repair_id_titles 里保留 LIKE 是为了清理旧占位标题, 那不是筛选)
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = _library_source("trash")
         sto = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
         appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         assert 'where.append("a.title LIKE' not in sto, "「已删除」筛选不该再依赖标题文案"
@@ -4296,6 +4337,23 @@ def t57_deleted_flag_is_a_field() -> None:
         upaths.user_data = orig_ud
         upaths.data_root = orig_dr
         shutil.rmtree(str(tmp), ignore_errors=True)
+
+
+def _library_source(*modules: str) -> str:
+    """仅检查当前用例涉及的图库路由与服务实现。"""
+    web_dir = PROJECT_ROOT / "web"
+    out: list[str] = []
+    for name in modules:
+        if name == "server":
+            out.append((web_dir / "server.py").read_text(encoding="utf-8"))
+            continue
+        fname = f"library_{name}.py"
+        hits = sorted((web_dir / "library").rglob(fname))
+        assert len(hits) == 1, (
+            f"图库模块 {fname} 在 web/library/ 下应唯一匹配, 实际 {len(hits)} 项: "
+            + ", ".join(h.relative_to(web_dir).as_posix() for h in hits))
+        out.append(hits[0].read_text(encoding="utf-8"))
+    return "\n".join(out)
 
 
 def t58_one_way_loop() -> None:
@@ -4531,7 +4589,7 @@ def t60_foreign_author_from_source_page() -> None:
     assert det["author_name"] == "ying yi" and det["author_src"] == "saucenao_index", det
 
     # 静态接线: 反搜结果带 author_src / 后端透传 / 前端对索引名给徽标且不预填作者
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("source_search")
     appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     rsrc = (PROJECT_ROOT / "core" / "reverse_search.py").read_text(encoding="utf-8")
     assert "author_src" in srv and '"author_src": hit.get("author_src")' in srv
@@ -4697,7 +4755,7 @@ def t62_tidy_removes_empty_dirs() -> None:
         # 幂等: 再跑一次没有可删的了
         assert not [p for p in ws._tidy_build_plans(db, img) if p["type"] == "rmdir"]
         # 预览接口的计数里带上 rmdir (供界面显示)
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = _library_source("server", "tidy")
         assert '"rmdir": sum(' in srv and "清理空夹" in srv
         db.close()
     finally:
@@ -4784,10 +4842,13 @@ def t64_cart_launch_single_flight() -> None:
     import threading
     import time
     import web.server as ws
+    from web.download import download_tasks
 
-    # 直接操作模块级事件, 不真的跑下载 (run_cart 打桩)
+    # run_cart 本体仍在 core.download_engine, 由 web.download.download_tasks 导入并调用,
+    # 故在 download_tasks.run_cart 打桩; 排队标记 _cart_rerun 也归 download_tasks,
+    # web.server._cart_busy 仅是同一事件的引用
     ws._cart_busy.clear()
-    ws._cart_rerun.clear()
+    download_tasks._cart_rerun.clear()
     calls = {"n": 0}
     lock = threading.Lock()
     entered = threading.Event()
@@ -4799,8 +4860,8 @@ def t64_cart_launch_single_flight() -> None:
             entered.set()
         finish.wait(timeout=5)
 
-    orig = ws.run_cart
-    ws.run_cart = fake_run_cart
+    orig = download_tasks.run_cart
+    download_tasks.run_cart = fake_run_cart
     try:
         ws._launch_run_cart()
         assert entered.wait(timeout=3), "首个下载线程没启动"
@@ -4810,7 +4871,7 @@ def t64_cart_launch_single_flight() -> None:
             ws._launch_run_cart()
         time.sleep(0.3)
         assert calls["n"] == 1, f"并发开了 {calls['n']} 个下载线程"
-        assert ws._cart_rerun.is_set(), "排队标记没置上"
+        assert download_tasks._cart_rerun.is_set(), "排队标记没置上"
         # 第一轮收尾后自动补跑一轮 (且仍然只有一个线程串行)
         finish.set()
         deadline = time.time() + 5
@@ -4823,9 +4884,9 @@ def t64_cart_launch_single_flight() -> None:
         assert not ws._cart_busy.is_set(), "忙标记没释放"
     finally:
         finish.set()
-        ws.run_cart = orig
+        download_tasks.run_cart = orig
         ws._cart_busy.clear()
-        ws._cart_rerun.clear()
+        download_tasks._cart_rerun.clear()
 
 
 def t65_natural_key_strict() -> None:
@@ -5140,7 +5201,7 @@ def t71_search_local_status_injection() -> None:
 
     搜索结果来自 pixiv 实时抓取, 本身不含本地信息; 旧接口不补 → 前端一律显示
     「📁 无本地文件」, 已入库作品还显示可点的「加入清单」, 点了才被告知已下载完成。"""
-    from web.server import _attach_local_status
+    from web.search.online_search import _attach_local_status
     from db.store import PixivDatabase, PSt, WSt
 
     db = PixivDatabase(":memory:")
@@ -5588,24 +5649,20 @@ def t77_version_endpoint() -> None:
             assert j["frontend"] != m.group(1), \
                 f"版本串应带静态文件 mtime 指纹, 否则改了前端可能仍拿缓存: {j['frontend']}"
         served = client.get("/").get_data(as_text=True)
-        for pat in (r"app\.js\?v=([\w.\-]+)", r"style\.css\?v=([\w.\-]+)"):
+        for pat in (r"app\.js\?v=([\w.\-]+)", r"style\.css\?v=([\w.\-]+)",
+                    r"wallpaper-admin\.js\?v=([\w.\-]+)"):
             mm = _re.search(pat, served)
             assert mm, f"页面里找不到 {pat}"
             if mm.group(1) != j["frontend"]:
-                # (诊断 2026-09-29) 套件内出现过「页面注入旧标签而磁盘文件是新标签」:
-                # 把 index 视图闭包里的真实 static_dir 挖出来, 当场读它那份 index.html 对质。
-                import web.server as _ws
-                _info = f" | 模块={_ws.__file__}"
-                for _i, _c in enumerate(
-                        getattr(client.application.view_functions["index"], "__closure__", None) or []):
-                    _v = _c.cell_contents
-                    _info += f" | 闭包[{_i}]={_v!r}"
-                    try:
-                        _info += "→tag=" + _re.search(
-                            r"app\.js\?v=([\w.\-]+)",
-                            (_v / "index.html").read_text(encoding="utf-8")).group(1)
-                    except Exception:
-                        pass
+                # 出现旧标签时，核对当前 Flask 应用实际使用的静态目录。
+                from web.system import pages
+                _info = f" | 模块={pages.__file__} | 静态目录={client.application.static_folder}"
+                try:
+                    actual_html = Path(client.application.static_folder) / "index.html"
+                    actual = _re.search(pat, actual_html.read_text(encoding="utf-8"))
+                    _info += f" | 磁盘标签={actual.group(1) if actual else '缺失'}"
+                except (OSError, TypeError, UnicodeError) as exc:
+                    _info += f" | 读取失败={exc}"
                 raise AssertionError(
                     f"页面注入的版本串与 /api/version 不一致: {mm.group(1)} != {j['frontend']}{_info}")
 
@@ -6057,14 +6114,13 @@ def t87_no_uncommitted_raw_writes() -> None:
     HTTP 请求 + 0.5s 睡眠, 写锁被握数分钟; 用户在网页点保存就报 `database is locked`,
     而且连接关闭时事务被回滚, 状态压根没存进去。
     ① 功能层: set_author_status 必须真正落库 (换一条新连接也能读到 = 已提交);
-    ② 静态护栏: web/server.py 里不得再出现 `db.conn.execute("UPDATE/INSERT/DELETE ...")`
-       这种绕过 store 的裸写 (store 的方法内部才管提交)。"""
-    import re as _re
+    ② web 顶层模块和壁纸索引统一检查直接写库，新增 web 模块自动纳入。
+    ③ 检查业务路由和共享状态归属，防止业务模块反向依赖 server。"""
     import sqlite3
     import tempfile
     from db.store import PixivDatabase
 
-    with tempfile.TemporaryDirectory() as td:
+    with _SmokeTempDir() as td:
         db_path = Path(td) / "t87.db"
         db = PixivDatabase(str(db_path))
         db.upsert_author("555", "作者甲")
@@ -6080,12 +6136,69 @@ def t87_no_uncommitted_raw_writes() -> None:
         probe.close()
         assert status == "alive", f"set_author_status 必须真正提交落库, 实得: {status}"
 
+    from autotest import architecture_guard, write_guard
+
+    write_guard.self_test()
+    architecture_guard.self_test()
     root = Path(__file__).resolve().parent.parent
-    src = (root / "web" / "server.py").read_text(encoding="utf-8")
-    bad = _re.findall(r'db\.conn\.execute\(\s*["\']\s*(?:UPDATE|INSERT|DELETE)',
-                      src, _re.IGNORECASE)
-    assert not bad, (
-        f"web/server.py 里仍有绕过 store 的裸写 (会隐式开写事务且不提交): {len(bad)} 处")
+    # 保留已有文件的缺失检查，新模块不需要逐个登记。
+    required = {
+        "web/server.py", "web/wallpaper/wallpaper_admin.py", "core/wallpaper_index.py",
+        "web/wallpaper/wallpaper_desktop.py", "web/wallpaper/wallpaper_duplicates.py",
+        "web/wallpaper/wallpaper_files.py", "web/wallpaper/wallpaper_services.py",
+        "web/wallpaper/wallpaper_state.py",
+        "web/wallpaper/wallpaper_identity.py", "web/wallpaper/wallpaper_matches.py",
+        "web/wallpaper/wallpaper_targets.py",
+        "web/library/maintenance/library_metadata.py", "web/library/library_views.py",
+        "web/library/library_edit_fields.py", "web/system/desktop_files.py",
+        "web/library/trash/library_trash_paths.py",
+        "web/library/library_catalog.py", "web/library/imports/library_conversion.py",
+        "web/library/imports/library_normalize.py", "web/library/trash/library_trash.py",
+        "web/library/trash/library_trash_restore.py",
+        "web/library/trash/library_missing.py",
+        "web/library/library_edit.py", "web/library/maintenance/library_tidy.py",
+        "web/library/maintenance/library_tidy_plans.py", "web/library/maintenance/library_tidy_apply.py",
+        "web/library/authors/library_author_folders.py", "web/library/authors/library_author_moves.py",
+        "web/library/imports/library_imports.py", "web/library/imports/library_import_plans.py",
+        "web/library/trash/library_recycle.py", "web/library/imports/library_auto_png.py",
+        "web/library/maintenance/library_reconcile.py", "web/library/maintenance/library_organize.py",
+        "web/library/imports/library_ingest.py",
+        "web/library/imports/library_conversion_files.py",
+        "web/library/imports/library_conversion_previews.py",
+        "web/library/imports/ingest_temp.py",
+        "web/library/library_services.py",
+        "web/library/maintenance/library_check.py", "web/library/maintenance/library_check_state.py",
+        "web/library/maintenance/library_check_steps.py", "web/library/maintenance/library_check_report.py",
+        "web/library/authors/library_authors.py", "web/library/authors/library_author_refresh.py",
+        "web/library/authors/library_author_actions.py",
+        "web/library/backup/library_backups.py", "web/library/backup/library_backup_versions.py",
+        "web/library/backup/library_backup_jobs.py",
+        "web/library/sources/library_sources.py", "web/library/sources/library_claims.py",
+        "web/library/sources/library_source_search.py", "web/library/library_similar.py",
+        "web/search/online_search.py", "web/download/cart.py", "web/download/download_tasks.py",
+        "web/search/reverse_search.py", "web/search/reverse_adopt.py",
+        "web/library/tags.py", "web/library/tag_apply.py", "web/library/maintenance/library_moves.py",
+        "web/account/auth.py", "web/account/pixiv_account.py",
+        "web/media/thumbs.py", "web/media/thumb_cache.py", "web/media/image_routes.py",
+        "web/media/media_safety.py",
+        "web/settings/settings.py", "web/settings/path_settings.py", "web/settings/temp_cleanup.py",
+        "web/settings/ai_settings.py",
+        "web/system/activity.py", "web/system/operations.py", "web/system/diagnostics.py",
+        "web/system/pages.py", "web/system/access.py",
+        "web/system/event_bus.py", "web/system/dirty.py", "web/system/lifecycle.py",
+    }
+    targets = required | {p.relative_to(root).as_posix() for p in (root / "web").rglob("*.py")}
+    for rel in sorted(targets):
+        path = root / rel
+        assert path.is_file(), f"护栏目标文件不存在: {rel}"
+        source = path.read_text(encoding="utf-8-sig")
+        violations = architecture_guard.find_violations(rel, source)
+        assert not violations, "\n".join(violations)
+        bad = write_guard.find_raw_writes(source)
+        assert not bad, (
+            f"{rel} 里仍有绕过 store 的裸写 (会隐式开写事务且不提交): "
+            f"{len(bad)} 处 → " +
+            "; ".join(f"第 {ln} 行: {op}" for ln, op in bad))
 
 
 def _t8x_env(tmp: Path):
@@ -6139,7 +6252,7 @@ def t88_check_split_steps_and_status() -> None:
     import tempfile
     import utils.paths as upaths
 
-    with tempfile.TemporaryDirectory(prefix="t88chk_") as td:
+    with _SmokeTempDir(prefix="t88chk_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6194,7 +6307,7 @@ def t89_check_report_split_and_ignore() -> None:
     import tempfile
     import utils.paths as upaths
 
-    with tempfile.TemporaryDirectory(prefix="t89chk_") as td:
+    with _SmokeTempDir(prefix="t89chk_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6272,7 +6385,7 @@ def t90_task_journal_interrupt_and_resume() -> None:
     import tempfile
     import utils.paths as upaths
 
-    with tempfile.TemporaryDirectory(prefix="t90jr_") as td:
+    with _SmokeTempDir(prefix="t90jr_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6288,19 +6401,25 @@ def t90_task_journal_interrupt_and_resume() -> None:
             assert (tmp / "task_journal.json").is_file(), "运行记录必须落盘"
 
             # 重启: 残留 running → interrupted
-            assert wsrv._journal_mark_interrupted() == 1
+            _mi = wsrv._journal_mark_interrupted()
+            assert _mi == 1, f"重启时应把 1 条残留 running 标成 interrupted, 实得 {_mi}"
             pend = wsrv._journal_pending()
-            assert pend and pend[0]["key"] == "check:all"
+            assert pend and pend[0]["key"] == "check:all", \
+                f"待续跑列表应含 check:all, 实得 count={len(pend or [])} 首项={pend[0] if pend else None}"
             assert pend[0]["remain"] == ["report"], f"剩余步骤应只有 report, 实得 {pend[0]}"
 
             client = wsrv.create_app().test_client()
             j = client.get("/api/tasks/interrupted").get_json()
-            assert j["count"] == 1 and j["items"][0]["remain"] == ["report"]
-            assert j["items"][0]["resumable"] is True
+            _it = (j.get("items") or [{}])[0]
+            assert j["count"] == 1 and j["items"][0]["remain"] == ["report"], \
+                f"/api/tasks/interrupted 应返回 1 条且剩余步骤为 ['report'], 实得 count={j.get('count')} 首项={_it}"
+            assert j["items"][0]["resumable"] is True, \
+                f"该中断任务应可接续 resumable=True, 实得 {_it.get('resumable')}"
 
             # 继续: 只跑剩下的 report
             r = client.post("/api/tasks/resume", json={"key": "check:all"})
-            assert r.status_code == 200 and r.get_json()["steps"] == ["report"]
+            assert r.status_code == 200 and r.get_json()["steps"] == ["report"], \
+                f"POST /api/tasks/resume 应 200 且只续跑 ['report'], 实得 status={r.status_code} body={r.get_json()}"
             end = time.time() + 30
             t = {}
             while time.time() < end:
@@ -6309,16 +6428,20 @@ def t90_task_journal_interrupt_and_resume() -> None:
                     break
                 time.sleep(0.05)
             assert t.get("status") == "done", f"续跑完应标记 done, 实得 {t.get('status')}"
-            assert client.get("/api/tasks/interrupted").get_json()["count"] == 0
+            _c1 = client.get("/api/tasks/interrupted").get_json().get("count")
+            assert _c1 == 0, f"续跑完成后不应再有中断提示, 实得 count={_c1}"
 
             # 不继续 → 已确认, 不再提示
             wsrv._journal_start("check:metadata", "🩺 体检 · ④ 联网补元数据",
                                 resumable=True, steps=["metadata"])
             wsrv._journal_mark_interrupted()
-            assert client.get("/api/tasks/interrupted").get_json()["count"] == 1
-            assert client.post("/api/tasks/ack",
-                               json={"key": "check:metadata"}).status_code == 200
-            assert client.get("/api/tasks/interrupted").get_json()["count"] == 0
+            _c2 = client.get("/api/tasks/interrupted").get_json().get("count")
+            assert _c2 == 1, f"新建并标记中断的 check:metadata 应产生 1 条提示, 实得 count={_c2}"
+            _r = client.post("/api/tasks/ack", json={"key": "check:metadata"})
+            assert _r.status_code == 200, \
+                f"确认不继续 (ack check:metadata) 应返回 200, 实得 status={_r.status_code}"
+            _c3 = client.get("/api/tasks/interrupted").get_json().get("count")
+            assert _c3 == 0, f"ack 后不应再提示中断, 实得 count={_c3}"
         finally:
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
             import web.server as wsrv2
@@ -6371,7 +6494,7 @@ def t91_cart_repair_force_and_intent() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t91rep_") as td:
+    with _SmokeTempDir(prefix="t91rep_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6532,7 +6655,7 @@ def t92_pixiv_author_declare_and_fill_name() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t92pa_") as td:
+    with _SmokeTempDir(prefix="t92pa_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6603,7 +6726,7 @@ def t93_author_links_structured_and_bind_pixiv() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t93al_") as td:
+    with _SmokeTempDir(prefix="t93al_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6715,7 +6838,7 @@ def t94_scoped_light_refresh() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t94sr_") as td:
+    with _SmokeTempDir(prefix="t94sr_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -6813,7 +6936,7 @@ def t95_author_reconcile_and_claim_image() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image as _Image
 
-    with tempfile.TemporaryDirectory(prefix="t95rc_") as td:
+    with _SmokeTempDir(prefix="t95rc_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -7053,7 +7176,7 @@ def t99_page_reorder_and_safemode_mask() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image as _Image
 
-    with tempfile.TemporaryDirectory(prefix="t99ro_") as td:
+    with _SmokeTempDir(prefix="t99ro_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -7352,7 +7475,11 @@ def t96_event_driven_dirty_scopes() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t96dirty_") as td:
+    from unittest.mock import patch
+    from web.system import dirty
+
+    with _SmokeTempDir(prefix="t96dirty_") as td, \
+            patch.object(dirty, "_dirty_state", {"rev": 0, "scopes": {}}):
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -7362,7 +7489,6 @@ def t96_event_driven_dirty_scopes() -> None:
             db.change_work_status("8801", WSt.DONE, title="事件驱动测试", total_pages=1)
             db.close()
             import web.server as wsrv
-            wsrv._dirty_state.update(rev=0, scopes={})
             client = wsrv.create_app().test_client()
 
             # ① GET 不登记 (读操作不改数据域)
@@ -7415,17 +7541,25 @@ def t96_event_driven_dirty_scopes() -> None:
                 wsrv._hub.unsubscribe(q)
 
             # ⑦ ids 超过上限 → 退化成 ["*"] (整域失效), 不让集合无限膨胀
-            wsrv.mark_dirty("pages", ids=[str(i) for i in range(wsrv._DIRTY_ID_CAP + 5)])
-            snap = wsrv._dirty_snapshot(0)
+            ids = [str(i) for i in range(dirty._DIRTY_ID_CAP + 5)]
+            wsrv.mark_dirty("pages", ids=ids)
+            snap = dirty._dirty_snapshot(0)
             assert snap["scopes"]["pages"]["ids"] == ["*"], snap["scopes"]["pages"]
+            # 之前编辑作品已登记过 pages。独立验证首批越限，避免把截断误判为整域刷新。
+            with patch.object(dirty, "_dirty_state", {"rev": 0, "scopes": {}}):
+                wsrv.mark_dirty("pages", ids=ids)
+                assert dirty._dirty_snapshot()["scopes"]["pages"]["ids"] == ["*"]
+                cap = ids[:dirty._DIRTY_ID_CAP]
+                wsrv.mark_dirty("authors", ids=cap)
+                assert dirty._dirty_snapshot()["scopes"]["authors"]["ids"] == cap
+                wsrv.mark_dirty("authors", ids=[ids[-1]])
+                assert dirty._dirty_snapshot()["scopes"]["authors"]["ids"] == ["*"]
             # 未知 scope 名直接忽略 (前端不认识的不该进状态)
-            before = wsrv._dirty_state["rev"]
+            before = dirty._dirty_snapshot()["rev"]
             wsrv.mark_dirty("不存在的域")
-            assert wsrv._dirty_state["rev"] == before
+            assert dirty._dirty_snapshot()["rev"] == before
         finally:
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
-            import web.server as wsrv2
-            wsrv2._dirty_state.update(rev=0, scopes={})
 
 
 def t97_event_driven_coverage_and_noise() -> None:
@@ -7440,7 +7574,11 @@ def t97_event_driven_coverage_and_noise() -> None:
     import utils.config as ucfg
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t97cov_") as td:
+    from unittest.mock import patch
+    from web.system import dirty
+
+    with _SmokeTempDir(prefix="t97cov_") as td, \
+            patch.object(dirty, "_dirty_state", {"rev": 0, "scopes": {}}):
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -7455,7 +7593,6 @@ def t97_event_driven_coverage_and_noise() -> None:
             db.change_work_status("9701", WSt.DONE, title="覆盖测试", total_pages=1)
             db.close()
             import web.server as wsrv
-            wsrv._dirty_state.update(rev=0, scopes={})
             client = wsrv.create_app().test_client()
 
             def rev() -> int:
@@ -7509,8 +7646,6 @@ def t97_event_driven_coverage_and_noise() -> None:
         finally:
             ucfg.save_user_config = orig_save
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
-            import web.server as wsrv2
-            wsrv2._dirty_state.update(rev=0, scopes={})
 
 
 def t98_frontend_icon_variation_selector() -> None:
@@ -7832,7 +7967,7 @@ def t101_render_state_invariants() -> None:
     # 服务端要给前端"能不能打码"所需的标记位
     assert "a.is_r18" in storepy[storepy.index("def list_trashed"):storepy.index("def list_trashed") + 1600], \
         "回收站单图清单必须带 is_r18, 否则前端无从判断该不该打码"
-    assert '"is_r18": int(r["is_r18"] or 0)' in serverpy, \
+    assert '"is_r18": int(r["is_r18"] or 0)' in _library_source("author_refresh"), \
         "对账台的本地作品清单必须带 is_r18 (否则缩略图走光)"
 
     # ④ 不许把「人读字符串」字段当数组用。
@@ -7851,12 +7986,13 @@ def t102_activity_monitor() -> None:
     """T102: 📡 实时活动日志 —— 打屏 + 落盘、按大小滚动、按期保留、
     回读接口, 以及"服务端 HTTP 流水 + 前端行为上报"两条来源与噪声路径过滤。
     """
+    import subprocess
     import tempfile
     import shutil
     from datetime import datetime, timedelta
     import utils.paths as upaths
     from utils import activity_log as act
-    import web.server as _wsrv
+    from web.system.activity import _act_short
     from web.server import create_app
 
     tmp = Path(tempfile.mkdtemp(prefix="t102act_"))
@@ -7908,7 +8044,7 @@ def t102_activity_monitor() -> None:
         assert not old.exists(), "超过 keep_days 的日志应被自动清理"
 
         # ④ 请求摘要: 长列表只留条数、敏感字段打码 (别把 cookie 写进日志)
-        s = _wsrv._act_short({"ids": list(range(500)), "cookie": "SECRET", "q": "abc"})
+        s = _act_short({"ids": list(range(500)), "cookie": "SECRET", "q": "abc"})
         assert "ids[500]" in s and "cookie=***" in s and "SECRET" not in s, s
 
         # ⑤ 服务端流水: 记接口 / 跳过噪声 / 前端上报可回写
@@ -7944,6 +8080,11 @@ def t102_activity_monitor() -> None:
         for k in ("actPush('CLICK'", "actPush('CHANGE'", "actPush('NAV'", "actPush('INPUT'",
                   "actPush('KEY'", "fetch('/api/activity'", "keepalive: true", "beforeunload"):
             assert k in appjs, f"前端活动上报缺少: {k}"
+        for kind in ("CLICK", "CHANGE", "INPUT", "KEY"):
+            send = appjs.index(f"actPush('{kind}'")
+            start = appjs.rfind("document.addEventListener(", 0, send)
+            assert start >= 0 and "_actSensitiveControl(" in appjs[start:send], \
+                f"{kind} 上报前必须先排除密码和密钥控件"
         assert "if (_actQ.length >= 30) actFlush();" in appjs, \
             "必须批量发送(攒够一批才发), 不能逐条发请求"
         assert "window.openActivityLog" in appjs and "loadActivityStats" in appjs, \
@@ -7957,6 +8098,10 @@ def t102_activity_monitor() -> None:
         assert "📜 运行日志" in indexh, "设置页该叫「运行日志」"
         css = (PROJECT_ROOT / "web/static/style.css").read_text(encoding="utf-8")
         assert ".activity-log" in css, "运行日志的样式(等宽/可滚动)要存在"
+        ui_test = PROJECT_ROOT / "autotest" / "ui" / "test_activity_ui.cjs"
+        result = subprocess.run(["node", "--test", str(ui_test)], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=60)
+        assert result.returncode == 0, (result.stdout, result.stderr)
 
         # ⑦ 配置兜底: 新增配置节必须同时进 canonicalize (项目规则)
         from utils.config import _canonicalize
@@ -7977,7 +8122,7 @@ def t103_check_recheck_report() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase
 
-    with tempfile.TemporaryDirectory(prefix="t103recheck_") as td:
+    with _SmokeTempDir(prefix="t103recheck_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: (tmp / str(rel))
@@ -8708,8 +8853,9 @@ def t107_auto_bookmark_and_follow() -> None:
         dflt = _json.loads((PROJECT_ROOT / "resources/default.json").read_text(encoding="utf-8"))
         assert dflt["pixiv_actions"]["auto_bookmark"] is True, dflt["pixiv_actions"]
         assert "R18 一律非公开收藏" in indexh, "设置页要写明 R18 一律非公开收藏"
-        srv = (PROJECT_ROOT / "web/server.py").read_text(encoding="utf-8")
-        assert "private = dflt_private or is_r18" in srv, \
+        # 2026-12 迁移: 收藏可见性兜底已从 server.py 移到 web/download/download_tasks.py
+        download_src = (PROJECT_ROOT / "web/download/download_tasks.py").read_text(encoding="utf-8")
+        assert "private = dflt_private or is_r18" in download_src, \
             "自动收藏必须把 R18 强制成非公开"
     finally:
         upaths.user_data, upaths.data_root = orig_ud, orig_dr
@@ -9131,7 +9277,7 @@ def t111_timestamp_format_and_updated_sort() -> None:
                       src, _re.M)
     assert not bad, f"还有地方用 isoformat 写时间戳 (会让排序错乱): {bad}"
     assert "def now_stamp()" in src and "def normalize_ts(" in src
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("check_steps")
     assert "normalize_all_timestamps()" in srv and "timestamps_fixed" in srv, \
         "体检「② 离线清理」也要顺手统一时间戳"
     mainpy = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
@@ -9986,10 +10132,11 @@ def t119_ai_filter_and_backfill() -> None:
     assert "ai_type" not in _cnt_body, \
         "count_missing_metadata 不得纳入 ai_type (两口径刻意分离)"
     server_src = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    assert 'ai=args.get("ai", "")' in server_src, "/api/library/items 要透传 ai"
-    assert '"ai_type": int(getattr(a, "ai_type", 0) or 0)' in server_src, \
+    search_src = (PROJECT_ROOT / "web" / "search" / "online_search.py").read_text(encoding="utf-8")
+    assert 'ai=args.get("ai", "")' in _library_source("catalog"), "/api/library/items 要透传 ai"
+    assert '"ai_type": int(getattr(a, "ai_type", 0) or 0)' in search_src, \
         "搜索接口必须把 ai_type 带给前端 (查询页靠它排除 AI 卡片)"
-    assert "db.set_artwork_ai_type(aid" in server_src, \
+    assert "db.set_artwork_ai_type(aid" in _library_source("metadata"), \
         "补全循环必须无条件落 ai_type, 否则队列排不空"
     appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "ai: ''" in appjs and "p.set('ai', libFilters.ai || '')" in appjs, \
@@ -10326,21 +10473,24 @@ def t121_search_feed() -> None:
     assert len(sc2.search_ranking(limit=5)) == 5, "limit 要真的截断"
 
     # ---------- C AI 判定三级来源 + 只在 want 时联网 ----------
-    import web.server as S
+    import web.search.online_search as F
     from db.store import PixivDatabase, WSt
 
     class _W:
         def __init__(self, aid, ai=0):
             self.artwork_id, self.ai_type = aid, ai
 
-    S._ai_fill_cache.clear()
+    def _feed_session():
+        return {"headers": {}}          # 假会话工厂: 假装有 cookies, 不碰全局
+
     db = PixivDatabase(":memory:")
+    _ai_cache_orig = dict(F._ai_fill_cache)   # 用例内隔离: 原缓存备份, 结束恢复
+    F._ai_fill_cache.clear()
     try:
         db.change_work_status("1002", WSt.NOT_YET, title="x")
         db.upsert_artwork_metadata("1002", ai_type=2)      # 图库已回填 → 零请求
 
         asked = []
-        S._pixiv_http_session = lambda: {"headers": {}}    # 假装有 cookies
         import core.search_client as _scmod
         _orig = _scmod.http_fetch_illust
         _scmod.http_fetch_illust = lambda sess, aid, timeout=12.0: (
@@ -10348,29 +10498,30 @@ def t121_search_feed() -> None:
         try:
             # ① 接口自带 (discovery) → 不打不问
             w = [_W("1001", ai=2), _W("1002")]
-            n = S._feed_ai_types(db, w, want=True)
+            n = F._feed_ai_types(db, w, want=True, get_feed_session=_feed_session)
             assert n == 0 and asked == [], "接口自带 + 图库已知都不该联网"
             assert w[1].ai_type == 2, "图库已回填的要直接用上"
 
             # ② 未知 + want=False → **一个请求都不发** (用户没开「隐藏 AI」)
             w2 = [_W("2001"), _W("2002")]
-            n2 = S._feed_ai_types(db, w2, want=False)
+            n2 = F._feed_ai_types(db, w2, want=False, get_feed_session=_feed_session)
             assert n2 == 0 and asked == [], "没开「隐藏 AI」时不该为 AI 判定花任何请求"
             assert all(x.ai_type == 0 for x in w2)
-            assert "2001" not in S._ai_fill_cache, \
+            assert "2001" not in F._ai_fill_cache, \
                 "没问过就不许写缓存 —— 否则会挡住以后图库回填出来的真实结果"
 
             # ③ 未知 + want=True → 并发联网补
             w3 = [_W("2003"), _W("2004")]
-            n3 = S._feed_ai_types(db, w3, want=True)
+            n3 = F._feed_ai_types(db, w3, want=True, get_feed_session=_feed_session)
             assert n3 == 2 and sorted(asked) == ["2003", "2004"], asked
             assert all(x.ai_type == 1 for x in w3), "补到的判定要写回作品"
-            assert S._ai_fill_cache["2003"] == 1
+            assert F._ai_fill_cache["2003"] == 1
 
             # ④ 第二次同样这批 → 命中进程缓存, 不再联网
             asked.clear()
             w4 = [_W("2003"), _W("2004")]
-            assert S._feed_ai_types(db, w4, want=True) == 0 and asked == [], \
+            assert F._feed_ai_types(db, w4, want=True, get_feed_session=_feed_session) == 0 \
+                and asked == [], \
                 "补过一次就该记住, 不能每开一次页面都重问"
 
             # ④b **答案为 0 也要算"问过了"** —— pixiv 对老作品返回的就是 0。
@@ -10382,37 +10533,41 @@ def t121_search_feed() -> None:
             try:
                 asked.clear()
                 w0 = [_W("3001")]
-                assert S._feed_ai_types(db, w0, want=True) == 1, "第一次要真问"
+                assert F._feed_ai_types(db, w0, want=True, get_feed_session=_feed_session) == 1, \
+                    "第一次要真问"
                 assert w0[0].ai_type == 0, "pixiv 说 0 就记 0 (未知/老作品)"
                 asked.clear()
                 w0b = [_W("3001")]
-                assert S._feed_ai_types(db, w0b, want=True) == 0 and asked == [], \
+                assert F._feed_ai_types(db, w0b, want=True, get_feed_session=_feed_session) == 0 \
+                    and asked == [], \
                     "结果为 0 也算问过了, 不许每轮重问 (真值判断的经典坑)"
-                assert S._ai_fill_cache["3001"] == 0
+                assert F._ai_fill_cache["3001"] == 0
             finally:
                 _scmod.http_fetch_illust = _orig2
 
             # ④c 图库已有 ai_type(NULL 不算) → 直接用; ai_type=0 也算回填过
             db.change_work_status("3002", WSt.NOT_YET, title="x")
-            S._ai_fill_cache.pop("3002", None)
+            F._ai_fill_cache.pop("3002", None)
             asked.clear()
-            S._feed_ai_types(db, [_W("3002")], want=True)
+            F._feed_ai_types(db, [_W("3002")], want=True, get_feed_session=_feed_session)
             assert asked == ["3002"], "图库 ai_type 还是 NULL → 得联网问"
 
             # ⑤ 没 cookies → 不报错、不空等, 保持未知(按非 AI)
-            S._pixiv_http_session = lambda: None
             asked.clear()
             w5 = [_W("2005")]
-            assert S._feed_ai_types(db, w5, want=True) == 0 and asked == []
+            assert F._feed_ai_types(db, w5, want=True,
+                                    get_feed_session=lambda: None) == 0 and asked == []
             assert w5[0].ai_type == 0
-            assert "2005" not in S._ai_fill_cache, "问失败不入缓存 → 下次还有机会问对"
+            assert "2005" not in F._ai_fill_cache, "问失败不入缓存 → 下次还有机会问对"
         finally:
             _scmod.http_fetch_illust = _orig
     finally:
+        F._ai_fill_cache.clear()
+        F._ai_fill_cache.update(_ai_cache_orig)   # 原对象原地恢复
         db.close()
 
     # ---------- D 静态护栏: 缓存 / 接口 / 前端接线 ----------
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = (PROJECT_ROOT / "web" / "search" / "online_search.py").read_text(encoding="utf-8")
     assert "@app.route(\"/api/search/feed\")" in srv, "要有推荐接口"
     assert "_FEED_TTL" in srv and "_feed_cache" in srv, "推荐内容要缓存, 切 tab 不该反复打 pixiv"
     assert "hide_ai" in srv, "接口要收 hide_ai —— 它决定要不要为排行榜联网补 AI 标记"
@@ -10582,7 +10737,7 @@ def t123_author_detail_from_keyword_and_srcauthor() -> None:
     # 前端资源版本必须跟着改 (改了 app.js/style.css 却不换 v=, 用户浏览器会用旧缓存)
     _mjs = _re.search(r'app\.js\?v=([\w.\-]+)', html)
     _mss = _re.search(r'style\.css\?v=([\w.\-]+)', html)
-    assert _mjs and _mss and _mjs.group(1) == "20261204af" and _mss.group(1) == "20261204af", \
+    assert _mjs and _mss and _mjs.group(1) == _EXPECTED_FRONTEND_VERSION and _mss.group(1) == _EXPECTED_FRONTEND_VERSION, \
         (f"改了前端资源却没升 v= 版本号 (实读 app={_mjs and _mjs.group(1)} "
          f"css={_mss and _mss.group(1)} len={len(html)} 根={PROJECT_ROOT})")
 
@@ -10677,7 +10832,7 @@ def t124_artwork_big_tag_style() -> None:
             f"{scope} .tag 缺胶囊圆角"
 
     # ③ 版本号
-    assert _re.search(r'style\.css\?v=20261204af', html) and _re.search(r'app\.js\?v=20261204af', html), \
+    assert _re.search(fr'style\.css\?v={_EXPECTED_FRONTEND_VERSION}', html) and _re.search(fr'app\.js\?v={_EXPECTED_FRONTEND_VERSION}', html), \
         "改了前端资源却没升 v= 版本号"
     # ④ 设置页「版本与构建」只写版本事实, 不再挂解释性说明段落
     #    
@@ -10796,7 +10951,8 @@ def t125_ugoira_download_to_gif() -> None:
     # 命名口径: 裸 {pid}.gif 是 pixiv 自然键, 一键整理必须原样保留(不改名)
     assert pixiv_natural_key("1234567.gif") == ("1234567", 0)
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    assert "if _nat and _nat[0] == aid:" in srv, \
+    plans = (PROJECT_ROOT / "web" / "library" / "maintenance" / "library_tidy_plans.py").read_text(encoding="utf-8")
+    assert "if _nat and _nat[0] == aid:" in plans, \
         "一键整理的文件名规范化必须让自然键命名的文件原样保留"
 
 
@@ -11173,8 +11329,12 @@ def t127_wallpaper_current_trace() -> None:
         assert cmd == f'explorer /select,"{wa}"', popped
         assert popped[0][1].get("hide") is False, popped
         # 图库与壁纸两个入口都不能把资源管理器窗口隐藏起来
-        _srv_txt = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        assert _srv_txt.count("hide=False") >= 2, "图库/壁纸的 explorer 启动都要 hide=False"
+        # 壁纸相关代码已等价搬到 web/wallpaper/wallpaper_desktop.py, 两个入口的 hide=False 现在一个在
+        # server.py(图库)、一个在新模块(壁纸) —— 两边都要有, 且合计仍是两处。
+        _conversion_txt = _library_source("conversion")
+        _wdesk_txt = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
+        assert _conversion_txt.count("hide=False") >= 1, "library_conversion.py 里图库的 explorer 启动要 hide=False"
+        assert _wdesk_txt.count("hide=False") >= 1, "wallpaper_desktop.py 里壁纸目录的 explorer 启动要 hide=False"
 
         # ---------- ⑫ 前端接线静态护栏 (离线) ----------
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
@@ -11182,7 +11342,7 @@ def t127_wallpaper_current_trace() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         assert 'id="wall-card"' in html and 'onclick="wallRefresh()"' in html, "壁纸面板没接上"
         assert 'onclick="wallFold()"' in html, "壁纸面板缺收起按钮"
-        assert "style.css?v=20261204af" in html and "app.js?v=20261204af" in html, \
+        assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html, \
             "改了前端(壁纸面板)必须升 ?v= 防旧缓存"
         assert "window.wallRefresh = wallRefresh;" in js
         # 壁纸卡标题: 程序拼出来的标题(「来源夹 / 文件名」)不算真标题 —— 否则 AI 那句永远轮不到
@@ -11647,6 +11807,7 @@ def t131_launcher_config_switches():
     ④ /api/launcher POST 白名单: 只认 5 个键, 别的键(含 _note)一律丢弃, 全丢则 400;
     ⑤ GET 只回 5 个布尔键, 不回 _note。
     """
+    import subprocess
     import tempfile
     import shutil
     import json as _json
@@ -11972,11 +12133,12 @@ def t131_launcher_config_switches():
     assert 'f"/api/wallpaper/{name}"' in ww_src and 'self._wall_path("next")' in ww_src \
         and 'self._wall_path("prev")' in ww_src, "小控件换图接口没走 _wall_path"
     srv_src = (Path(PROJECT_ROOT) / "web" / "server.py").read_text(encoding="utf-8")
+    wdesk_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
     for ep in ("/api/wallpaper/next", "/api/wallpaper/prev",
                "/api/wallpaper/open-folder", "/api/wallpaper/recycle",
                "/api/wallpaper/recycle/prepare",
                "/api/wallpaper/dir", "/api/wallpaper/dir/pick"):
-        assert f'@app.route("{ep}", methods=["POST"])' in srv_src, f"服务端没有 {ep}"
+        assert f'@app.route("{ep}", methods=["POST"])' in wdesk_src, f"服务端没有 {ep}"
     # 便签三键的命中框: 三个都必须落在窗口里, 且两两不重叠 (外扩 TAG_HIT 后还叠上就成了
     # 「点下一张点到了播放」)。四朝向的坐标换算全在 tag_key_box 里, 这里按窗口坐标验。
     for _dock in _ww.DOCKS:
@@ -12138,9 +12300,10 @@ def t131_launcher_config_switches():
         _wt.wallpaper_dir = _old_wdir
         shutil.rmtree(str(_tmp2), ignore_errors=True)
 
+    wdup_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_duplicates.py").read_text(encoding="utf-8")
     for ep in ("/api/wallpaper/dupes", "/api/wallpaper/dupes/scan", "/api/wallpaper/dupes/recycle"):
-        assert f'@app.route("{ep}"' in srv_src, f"服务端没有 {ep}"
-    assert "find_wall_dupes" in srv_src, "服务端没接「省空间」扫描"
+        assert f'@app.route("{ep}"' in wdup_src, f"服务端没有 {ep}"
+    assert "services.find_dupes(" in wdup_src, "服务端没接「省空间」扫描"
     # 网页版「当前壁纸」卡片的展开/收起要记忆 (别一刷新就回到展开态)
     assert "vixiq.wall.folded" in js and "wallApplyFold" in js, "折叠状态没有落 localStorage"
     assert 'id="wall-fold"' in html, "「当前壁纸」卡片缺收起按钮"
@@ -12179,10 +12342,10 @@ def t131_launcher_config_switches():
 
     # (k-2) 「移出壁纸」必须**先把桌面切到下一张, 再把旧文件送回收站**
     # (「点击移除壁纸, 并不会把当前的壁纸换掉, 而是单纯删除壁纸文件夹的图片」)
-    assert srv_src.index("apply_wallpaper(nxt)") < srv_src.index("_recycle_files([str(target)])"), \
+    assert wdesk_src.index("services.apply_wallpaper(nxt)") < wdesk_src.index("services.recycle_files([str(target)])"), \
         "「移出壁纸」得先 apply 下一张再删确认过的原文件 —— 反过来桌面会继续挂着已删的图"
-    assert '"switched"' in srv_src, "recycle 得回报「桌面到底换掉没有」, 前端/日志才好说清"
-    assert "next_wallpaper(f)" in srv_src, "删之前要挑下一张"
+    assert '"switched"' in wdesk_src, "recycle 得回报「桌面到底换掉没有」, 前端/日志才好说清"
+    assert "services.next_wallpaper(f)" in wdesk_src, "删之前要挑下一张"
     assert 'self._post("/api/wallpaper/recycle/prepare"' in ww_src \
         and 'self._post("/api/wallpaper/recycle", prep["identity"])' in ww_src \
         and "_force_refresh()" in ww_src, \
@@ -12197,8 +12360,8 @@ def t131_launcher_config_switches():
         "壁纸夹的「配置读取」与「候选目录」没实现"
     # 挑图/位置/副本扫描都得走 candidates_dir, 光实现不用等于没实现
     assert _wt_src.count("candidates_dir(") >= 3, "挑图/位置/副本扫描要统一走 candidates_dir"
-    assert "candidates_dir" in srv_src, "服务端没接壁纸夹"
-    assert '"paths": {"wallpaper_dir": raw}' in srv_src, "保存壁纸夹没写进 paths.wallpaper_dir"
+    assert "candidates_dir" in wdesk_src, "服务端没接壁纸夹"
+    assert '"paths": {"wallpaper_dir": raw}' in wdesk_src, "保存壁纸夹没写进 paths.wallpaper_dir"
     assert 'id="wall-dir-input"' in html and 'id="wall-dir-state"' in html, "设置页缺壁纸夹输入框"
     assert "function loadWallDir" in js and "function pickWallDir" in js \
         and "/api/wallpaper/dir" in js, "前端缺壁纸夹的读/写接线"
@@ -12220,8 +12383,10 @@ def t131_launcher_config_switches():
     # (k-5) 顺序 / 随机档: 纯本地状态 + 换图请求带 ?shuffle=1 + 服务端认这个参数
     assert "self.shuffle = not self.shuffle" in ww_src, "档位切换必须在窗口线程就地改"
     assert '"?shuffle=1" if self.shuffle else ""' in ww_src, "随机档没把参数带给服务端"
-    assert "def _shuffle_arg(" in srv_src, "服务端没解析 ?shuffle"
-    assert srv_src.count("_shuffle_arg()") >= 3, "next/prev 都要认这个参数"
+    assert "def shuffle_arg(" in (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_targets.py").read_text(encoding="utf-8"), \
+        "服务端没解析 ?shuffle"
+    assert "shuffle_arg as _shuffle_arg" in srv_src, "server 应保留 shuffle_arg 别名"
+    assert wdesk_src.count("services.shuffle_arg()") >= 2, "next/prev 都要认这个参数"
     # 卡片的**交互态**必须进渲染请求快照 + 收货时再校验一遍 (2026-09-29 性能重构: 重活挪到
     # 渲染线程, 窗口线程只收货) —— 缺了哪个, 切档/切播放/确认后旧成品就会赖着不走。
     # 悬停位进缓存键: 四颗图标键 × 文字键的悬停组合由渲染线程成批预渲染, 扫过去永远命中。
@@ -12258,7 +12423,7 @@ def t131_launcher_config_switches():
         "对话框不做置前就会被浏览器挡在身后, 表现又是点了没反应"
     assert "CoTaskMemFree" in _fd_src, "SHBrowseForFolder 返回的 PIDL 必须释放"
     assert "/api/wallpaper/dir/pick" in js, "前端没接「选择文件夹」接口"
-    assert "from utils.folder_dialog import pick_folder" in srv_src, "服务端没接对话框"
+    assert "from utils.folder_dialog import pick_folder" in wdesk_src, "服务端没接对话框"
 
     # (l-2) 删掉壁纸后的起步: 没有「当前这张」也能从壁纸夹一端换起 (三条路统一走一步函数)
     assert "if cur is None:" in _wt_src and "files[0] if step >= 0 else files[-1]" in _wt_src, \
@@ -12266,10 +12431,10 @@ def t131_launcher_config_switches():
     assert "def _no_wallpaper(" in _wt_src and '"folder"' in _wt_src, \
         "没有壁纸时要回报壁纸夹可用不可用 (卡片靠它决定画哪些键)"
     # 服务端不许再拿「没有当前壁纸」当 400 直接顶回去
-    _next_src = srv_src.split('@app.route("/api/wallpaper/next"', 1)[1].split("@app.route", 1)[0]
+    _next_src = wdesk_src.split('@app.route("/api/wallpaper/next"', 1)[1].split("@app.route", 1)[0]
     assert "return jsonify" not in _next_src.split("next_wallpaper", 1)[0], \
         "「下一张」还留着 cur is None → 400 的死路"
-    assert "next_wallpaper(cur, _shuffle_arg())" in srv_src, "「下一张」没走统一的步进函数"
+    assert "services.next_wallpaper(cur, services.shuffle_arg())" in wdesk_src, "「下一张」没走统一的步进函数"
 
     # (l-3) 托盘退出要**广播 app_quit**, 页面才会弹遮罩并尝试关标签
     _main_src = (Path(PROJECT_ROOT) / "main.py").read_text(encoding="utf-8")
@@ -12282,6 +12447,10 @@ def t131_launcher_config_switches():
         "广播必须在拆台 (摘托盘/收控件) 之前发出去"
     # 前端收到就得弹遮罩 (老实现有, 这里钉住别退回去)
     assert "case 'app_quit':" in js and "showExitMask();" in js, "前端没处理 app_quit"
+    ui_test = PROJECT_ROOT / "autotest" / "ui" / "test_lifecycle_ui.cjs"
+    result = subprocess.run(["node", "--test", str(ui_test)], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert result.returncode == 0, (result.stdout, result.stderr)
 
     # (l-4) 卡片播放键: 换掉「下一张」, 按下先换一张再按间隔播
     assert '("next", "下一张壁纸", False)' not in ww_src, \
@@ -12341,7 +12510,7 @@ def t131_launcher_config_switches():
     assert "GetForegroundWindow" in _fd_src and "BFFM_SETSELECTIONW" in _fd_src, \
         "对话框要认 owner/初始目录, 否则弹在浏览器身后或每次重选都要从头点"
     # 服务端不许让异常漏成 500 空体 (前端会把它当「取消」→ 用 undefined 清空输入框)
-    _pick_src = srv_src.split('@app.route("/api/wallpaper/dir/pick"', 1)[1].split("@app.route", 1)[0]
+    _pick_src = wdesk_src.split('@app.route("/api/wallpaper/dir/pick"', 1)[1].split("@app.route", 1)[0]
     assert "except Exception" in _pick_src and "jsonify" in _pick_src, \
         "选目录接口要把异常也包成 JSON, 不能漏成 500 空体"
     assert '"saved": True' in _pick_src or "'saved': True" in _pick_src, \
@@ -12838,7 +13007,7 @@ def t132_ai_text_pipeline() -> None:
             assert "api_key" not in got, "密钥原文不该出现在响应里"
             assert "sk-abcdef123456" not in r.get_data(as_text=True), "密钥原文漏进响应体了"
             # 活动日志是**明文落盘**的, 而 /api/ai/run 的密钥会随请求体进来 → 必须打码
-            from web.server import _act_short
+            from web.system.activity import _act_short
             assert "api_key=***" in _act_short({"api_key": "sk-abcdef123456"}), \
                 "密钥会原样写进活动日志文件"
             assert "sk-abcdef123456" not in _act_short({"api_key": "sk-abcdef123456", "model": "m"})
@@ -12864,7 +13033,7 @@ def t132_ai_text_pipeline() -> None:
             assert "def sec_from_form(" in _ai_src and "def test_connection(" in _ai_src
             assert "sec_from_form(cfg, form, vision=True)" in _ai_src, "生成没走共用口径"
             assert "sec_from_form(cfg, form, vision=False)" in _ai_src, "测试连接没走共用口径"
-            _srv_ai = (_Path(PROJECT_ROOT) / "web" / "server.py").read_text(encoding="utf-8")
+            _srv_ai = (_Path(PROJECT_ROOT) / "web" / "settings" / "ai_settings.py").read_text(encoding="utf-8")
             assert "test_connection(form=body" in _srv_ai, "测试连接接口没接上 core"
             # max_tokens 必须留够 thinking 的余量: 2026-09-27 实测 deepseek-flash 在 60 个
             # token 下把预算**全烧在 reasoning 上**, 回 content='' —— 用户看到的就是「上传失败」
@@ -12934,8 +13103,8 @@ def t132_ai_text_pipeline() -> None:
         assert _ww.mood_line({"ai": {"state": "miss"}}, _th) == _ww.mood_of(_th), \
             "还没生成好时该用本地那句兜底, 而不是空着"
         assert _ww.mood_line(None, None) == ""
-        srv_src = (_Path(PROJECT_ROOT) / "web" / "server.py").read_text(encoding="utf-8")
-        assert 'info["ai"] = texts_for(info' in srv_src, "轮询接口没附上 AI 文案"
+        _wdesk_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
+        assert 'info["ai"] = texts_for(info' in _wdesk_src, "轮询接口没附上 AI 文案"
         js = (_Path(PROJECT_ROOT) / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (_Path(PROJECT_ROOT) / "web" / "static" / "index.html").read_text(encoding="utf-8")
         for _need in ("loadAiText()", "runAiText", "testAiText", "'/api/ai'",
@@ -13285,7 +13454,7 @@ def t133_wallpaper_lib_generate() -> None:
         # 接线: 设置页那颗按钮 + 共用进度 + 轮询
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
         for _need in ("loadWallLib()", "runWallLib", "wallLibPaint", "wallLibTimer",
                       "paintWallLibTask", "wallLibResultText",
                       "startWallLibPolling", "resetWallLibReveal",
@@ -13297,7 +13466,7 @@ def t133_wallpaper_lib_generate() -> None:
             assert _id in html, f"设置页少了 {_id}"
         assert '@app.route("/api/wallpaper/lib/scan", methods=["POST"])' in srv
         assert 'generate(db, wall_dir=d, img_root=img_root' in srv, "接口没接上 core"
-        node_test = PROJECT_ROOT / "autotest" / "test_wall_lib_progress.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_wall_lib_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -13681,7 +13850,6 @@ def t136_page_download_engine_and_frontend() -> None:
     craw = (PROJECT_ROOT / "core" / "crawler.py").read_text(encoding="utf-8")
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
 
     # ---------- ① 纯函数 ----------
     assert _only_pages_of({}) is None and _only_pages_of({"pages": None}) is None
@@ -13709,7 +13877,10 @@ def t136_page_download_engine_and_frontend() -> None:
     assert "init_pages(artwork_id, info.page_count)" in craw, \
         "init_pages 必须按远端总页数写 —— 写选中页数会让整部作品被判成已下完"
     # 服务端: page_count 透传的仍是远端总页数, 且只有作品项认 pages
-    assert 'pages=(data.get("pages") if item_type == "artwork" else None)' in srv, srv[:0]
+    # 2026-12 迁移: 加清单接口已从 server.py 移到 web/download/cart.py
+    cart_py = (PROJECT_ROOT / "web" / "download" / "cart.py").read_text(encoding="utf-8")
+    assert 'pages=(data.get("pages") if item_type == "artwork" else None)' in cart_py, \
+        cart_py[:0]
 
     # ---------- ④ 前端远程大图 ----------
     assert "window.openRemoteLightbox = async function" in js, "缺远程大图弹窗"
@@ -13810,8 +13981,13 @@ def t136_page_download_engine_and_frontend() -> None:
         "缩略图条要懒加载 (视口外 / 未展开的页不许发起请求)"
     assert "const ff = urlsOf(Object.assign({}, cur, pp)).f;" not in js, \
         "不许再预取相邻页原图 (1~9MB ×2 每次翻页)"
-    _srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    _img = _srv.split("def api_img():")[1].split("\n    # ---")[0]
+    import ast
+    _routes = (PROJECT_ROOT / "web" / "media" / "image_routes.py").read_text(encoding="utf-8")
+    _proxy, = (n for n in ast.parse(_routes).body
+               if isinstance(n, ast.FunctionDef) and n.name == "register_proxy")
+    _handler, = (n for n in _proxy.body
+                 if isinstance(n, ast.FunctionDef) and n.name == "api_img")
+    _img = ast.get_source_segment(_routes, _handler)
     assert "resp.read(65536)" in _img and "yield chunk" in _img, \
         "图片代理要流式转发 (原来 read() 整张读完才回, 首字节 = 整图下载耗时)"
     assert "Cache-Control" in _img, "代理要带回缓存头, 同 URL 复用不重复走链路"
@@ -13822,7 +13998,7 @@ def t136_page_download_engine_and_frontend() -> None:
     assert "folded ? 0.72 : 0.56" in js, "折叠后要把省下的高度还给大图"
     # 前端资源版本号 (改了 app.js/style.css 必须同步升, 否则浏览器吃旧缓存)
     _h = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "app.js?v=20261204af" in _h and "style.css?v=20261204af" in _h, "升一版防旧缓存"
+    assert f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in _h and f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in _h, "升一版防旧缓存"
 
     # ---------- ⑤ 遮挡修复 ----------
     assert "is-reordering" in js, "页序调整没有收起右下角两颗按钮的类"
@@ -14284,7 +14460,7 @@ def t147_custom_author_save() -> None:
     from db.store import PixivDatabase, WSt
     import web.server as wsrv
 
-    with tempfile.TemporaryDirectory(prefix="t147author_") as td:
+    with _SmokeTempDir(prefix="t147author_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         upaths.user_data = lambda rel: tmp / str(rel)
@@ -14333,10 +14509,18 @@ def t147_custom_author_save() -> None:
                           "batchPlacementRetry", "retry_placement",
                           "be-place-list"):
                 assert token in js, f"批量改作者缺少归位结果接线: {token}"
-            srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-            for token in ("_batch_author_place", "_batch_author_plan",
-                          "retry_placement", "library_batch_author_unrecovered.json"):
-                assert token in srv, f"批量改作者缺少后端归位: {token}"
+            srv = _library_source("server", "edit")
+            # server 侧只需保留兼容别名；实现体已迁到 library_author_moves.py
+            for token in ("_batch_author_place",):
+                assert token in srv, f"批量改作者缺少后端兼容别名: {token}"
+            moves = (PROJECT_ROOT / "web" / "library" / "authors" / "library_author_moves.py").read_text(
+                encoding="utf-8")
+            for token in ("_batch_author_plan", "library_batch_author_unrecovered.json",
+                          "def batch_author_place("):
+                assert token in moves, f"批量改作者缺少后端归位: {token}"
+            edit_src = (PROJECT_ROOT / "web" / "library" / "library_edit.py").read_text(
+                encoding="utf-8")
+            assert "retry_placement" in edit_src, "retry_placement 应在 library_edit.py"
             sto = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
             assert "old_author_id" in sto and "UPDATE artworks SET author_id" in sto, \
                 "relink_artwork_move 应支持事务内作者结算"
@@ -14356,7 +14540,7 @@ def t148_author_merge_on_change() -> None:
     from db.store import PixivDatabase, WSt, PSt
     import web.server as wsrv
 
-    with tempfile.TemporaryDirectory(prefix="t148merge_") as td:
+    with _SmokeTempDir(prefix="t148merge_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir(parents=True, exist_ok=True)
@@ -14451,7 +14635,7 @@ def t149_author_conflict_guard() -> None:
     assert normalize_author_name("Kloan@画集発売中") == "kloan"
     assert normalize_author_name("冯艺 VonKunst") == normalize_author_name("冯艺VonKunst")
 
-    with tempfile.TemporaryDirectory(prefix="t149conflict_") as td:
+    with _SmokeTempDir(prefix="t149conflict_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         upaths.user_data = lambda rel: tmp / str(rel)
@@ -14518,7 +14702,7 @@ def t150_author_duplicate_view() -> None:
     from db.store import PixivDatabase, WSt
     import web.server as wsrv
 
-    with tempfile.TemporaryDirectory(prefix="t150dupes_") as td:
+    with _SmokeTempDir(prefix="t150dupes_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         orig_img = wsrv._config["paths"].get("img_subdir")
@@ -14589,7 +14773,7 @@ def t150_author_duplicate_view() -> None:
                 "作者页缺少「重复作者」入口"
             for token in ("openAuthorDuplicates", "mergeAuthorGroup", "author-merge"):
                 assert token in js, f"前端缺少重复作者接线: {token}"
-            src = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+            src = _library_source("authors")
             assert "author-duplicates" in src and "author-merge" in src, "后端缺少接口"
             store = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
             assert "find_author_duplicate_groups" in store, "缺少分组查询实现"
@@ -14618,7 +14802,7 @@ def t151_title_path_cleanup() -> None:
     assert title_from_path_like("A/B / C") == "", "左侧无路径特征不能误伤"
     assert title_from_path_like("普通标题") == ""
 
-    with tempfile.TemporaryDirectory(prefix="t151title_") as td:
+    with _SmokeTempDir(prefix="t151title_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         upaths.user_data = lambda rel: tmp / str(rel)
@@ -14682,7 +14866,7 @@ def t152_library_sections_base() -> None:
     from core.crawler import PixivDownloader
 
     db = None
-    with tempfile.TemporaryDirectory(prefix="t152section_") as td:
+    with _SmokeTempDir(prefix="t152section_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir(parents=True, exist_ok=True)
@@ -14763,7 +14947,7 @@ def t153_wallpaper_usage() -> None:
     from db.store import PixivDatabase
     import web.server as wsrv
 
-    with tempfile.TemporaryDirectory(prefix="t153usage_") as td:
+    with _SmokeTempDir(prefix="t153usage_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         upaths.user_data = lambda rel: tmp / str(rel)
@@ -14844,20 +15028,21 @@ def t153_wallpaper_usage() -> None:
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
             js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
                 encoding="utf-8")
-            src = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-            assert "record_wallpaper_usage" in src, "设置壁纸没有登记使用记录"
+            _wdesk_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
+            src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
+            assert "record_wallpaper_usage" in _wdesk_src, "设置壁纸没有登记使用记录"
             assert "library_total" in src and "library_refs" in src, "后端缺少壁纸库统计"
-            assert "backfilled" in src, "后端缺少补登记标记"
+            assert "backfilled" in _wdesk_src, "后端缺少补登记标记"
             assert "壁纸库" in js and "stats.library_total" in js, "前端统计卡未显示壁纸库"
             assert 'id="wf-usage"' not in html and "wallUsageHtml" not in js, \
                 "壁纸管理页不再显示「最近设置」"
-            assert "/api/wallpaper/usage" in src, "使用记录接口保留（数据仍登记）"
-            assert "deep=False, page_num=page_used" in src, "设置壁纸不应再跑 ORB 深查"
+            assert "/api/wallpaper/usage" in _wdesk_src, "使用记录接口保留（数据仍登记）"
+            assert "deep=False, page_num=page_used" in _wdesk_src, "设置壁纸不应再跑 ORB 深查"
             appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
             assert "const full = Math.abs(b.x)" in appjs and "crop = full ? null" in appjs, \
                 "没动裁剪框时不应生成裁剪副本"
-            assert "cx <= 0.001 and cy <= 0.001" in src, "后端也要兜住整图裁剪"
-            assert '"info": None' in src, "设置响应不应现算大文件 info"
+            assert "cx <= 0.001 and cy <= 0.001" in _wdesk_src, "后端也要兜住整图裁剪"
+            assert '"info": None' in _wdesk_src, "设置响应不应现算大文件 info"
         finally:
             upaths.user_data = orig_ud
 
@@ -14873,7 +15058,7 @@ def t156_tag_categories_and_section() -> None:
     import tempfile
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t156tag_") as td:
+    with _SmokeTempDir(prefix="t156tag_") as td:
         tmp = Path(td)
         db = PixivDatabase(str(tmp / "pixiv.db"))
         try:
@@ -14943,7 +15128,7 @@ def t157_tag_category_api() -> None:
     import web.server as wsrv
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t157tag_") as td:
+    with _SmokeTempDir(prefix="t157tag_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir(parents=True, exist_ok=True)
@@ -15030,7 +15215,7 @@ def t158_tag_workspace() -> None:
     import web.server as wsrv
     from db.store import PixivDatabase, WSt
 
-    with tempfile.TemporaryDirectory(prefix="t158tagws_") as td:
+    with _SmokeTempDir(prefix="t158tagws_") as td:
         tmp = Path(td)
         img = tmp / "img"
         (img / "分区A").mkdir(parents=True)
@@ -15233,7 +15418,7 @@ def t158_tag_workspace() -> None:
                          "/edit"):
                 assert path in js, f"前端缺接口 {path}"
             assert ".tagws[hidden]" in css, "工作台 hidden 必须显式隐藏"
-            assert "style.css?v=20261204af" in html and "app.js?v=20261204af" in html
+            assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
         finally:
             foldlg.pick_folder = orig_pick
             wsrv._paths_snapshot = orig_snap
@@ -15258,7 +15443,7 @@ def t159_library_tag_category_filter() -> None:
     import web.server as wsrv
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t159tagcat_") as td:
+    with _SmokeTempDir(prefix="t159tagcat_") as td:
         tmp = Path(td)
         orig_ud = upaths.user_data
         orig_img = wsrv._config["paths"].get("img_subdir")
@@ -15342,7 +15527,7 @@ def t159_library_tag_category_filter() -> None:
             for token in ("tagCategory", "tag_category", "renderTagCatSelect",
                           "#lib-f-tagcat"):
                 assert token in js, f"前端缺 {token}"
-            assert "style.css?v=20261204af" in html and "app.js?v=20261204af" in html
+            assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
         finally:
             upaths.user_data = orig_ud
             if orig_img is not None:
@@ -15453,7 +15638,7 @@ def t161_gallery_filter_layout() -> None:
         assert token in js, f"前端缺 {token}"
     assert "libFilters.order = libFilters.order === 'desc' ? 'asc' : 'desc'" in js
     assert "r18: '0'" in js, "重置默认值应回到非 R18"
-    assert "style.css?v=20261204af" in html and "app.js?v=20261204af" in html
+    assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
 
 
 def t162_health_detail_and_tray_folder() -> None:
@@ -15499,7 +15684,7 @@ def t162_health_detail_and_tray_folder() -> None:
     assert "CMD_OPEN_LIBRARY" in tray_src
     assert "def _open_library_folder" in tray_src
     assert "img_subdir" in tray_src, "打开图库文件夹必须定位到图库根"
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t154_tidy_rmdir_safety() -> None:
@@ -15515,7 +15700,7 @@ def t154_tidy_rmdir_safety() -> None:
     from db.store import PixivDatabase, WSt, PSt
     import web.server as ws
 
-    with tempfile.TemporaryDirectory(prefix="t154rmdir_") as td:
+    with _SmokeTempDir(prefix="t154rmdir_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir(parents=True, exist_ok=True)
@@ -15578,7 +15763,7 @@ def t163_tidy_emptied_dirs_same_pass() -> None:
     from db.store import PixivDatabase, WSt, PSt
     import web.server as ws
 
-    with tempfile.TemporaryDirectory(prefix="t163tidy_") as td:
+    with _SmokeTempDir(prefix="t163tidy_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir(parents=True)
@@ -15730,7 +15915,7 @@ def t164_tidy_preview_snapshot_stability() -> None:
         return _json.loads(_json.dumps(_json.loads(payload, parse_int=float)))
 
     # ① 纳秒时间戳超过 JS 安全整数: 未变化应正常移动, 改变后应拦截
-    with tempfile.TemporaryDirectory(prefix="t164a_") as td:
+    with _SmokeTempDir(prefix="t164a_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -15784,7 +15969,7 @@ def t164_tidy_preview_snapshot_stability() -> None:
             db.close()
 
     # ② 新增无关空目录 → 原确认项按稳定 key 执行
-    with tempfile.TemporaryDirectory(prefix="t164b_") as td:
+    with _SmokeTempDir(prefix="t164b_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -15822,7 +16007,7 @@ def t165_backup_compare_safemode() -> None:
     import web.server as ws
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t165bak_") as td:
+    with _SmokeTempDir(prefix="t165bak_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -15902,8 +16087,10 @@ def t165_backup_compare_safemode() -> None:
     body = js[i:i + 1800]
     assert "safeThumb(" in body and "backup-img" in body and "/api/local-img" in body
     assert "allow-raw-img" not in js
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("backup_versions")
     assert "_backup_rating" in srv and "owner_known" in srv
+    assert "def _safemode_on" not in srv, "安全模式开关已迁出 server.py"
+    assert "safemode_on" in srv, "调用处要改用 safemode_on"
 
 
 def t166_smart_refresh_front_background() -> None:
@@ -15958,7 +16145,7 @@ def t166_smart_refresh_front_background() -> None:
     assert "setTimeout(() => job.render(true), REFRESH_STATUS_DELAY)" in rb, \
         "短任务要延迟展示浮层以减少闪烁"
     # 作者定向刷新只更新资料; 磁盘目录改名必须走整理预览
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("author_refresh")
     i0 = srv.index("def api_library_refresh_scope")
     block = srv[i0:srv.index("api_library_author_reconcile", i0)]
     assert "_sync_author_folder" not in block, \
@@ -15978,7 +16165,7 @@ def t167_refresh_scope_author_no_disk_rename() -> None:
     import web.server as ws
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t167author_") as td:
+    with _SmokeTempDir(prefix="t167author_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -16051,7 +16238,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
     from db.store import PixivDatabase, WSt, PSt
 
     same_md5 = hashlib.md5(b"SAME").hexdigest()
-    with tempfile.TemporaryDirectory(prefix="t168sync_") as td:
+    with _SmokeTempDir(prefix="t168sync_") as td:
         tmp = Path(td)
         img = tmp / "img"
         (img / "作者甲_1").mkdir(parents=True)
@@ -16210,7 +16397,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    assert "同步磁盘索引" in html and "20261204af" in html
+    assert "同步磁盘索引" in html and _EXPECTED_FRONTEND_VERSION in html
     for token in ("manualSyncDisk", "showSyncResult", "openMissingCleanup",
                   "applyMissingCleanup", "/api/library/missing-items",
                   "recycle_files", "root_available", "scan_incomplete",
@@ -16261,7 +16448,7 @@ def t169_png_ingest_normalization() -> None:
         def error(self, m):
             self.logs.append(str(m))
 
-    with tempfile.TemporaryDirectory(prefix="t169png_") as td:
+    with _SmokeTempDir(prefix="t169png_") as td:
         tmp = Path(td)
 
         # ① 统一转换函数
@@ -16626,14 +16813,15 @@ def t169_png_ingest_normalization() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
     for token in ("转为 PNG", "已复用 <b>${nReused}</b> 张", "待确认 <b>${nPending}</b> 张",
                   "未能转为 PNG", "源文件保持原位", "源文件全程保持原位",
                   "reused", "pending", "convert_failed"):
         assert token in js, f"缺少前端导入提示 {token}"
     assert "源文件会被送进回收站" not in js, "导入文案不得再声称源文件进回收站"
     assert "源文件已进回收站" not in js, "导入完成提示不得再声称源文件进回收站"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "normalize", "conversion", "imports", "import_plans",
+                          "ingest", "auto_png", "recycle")
     for token in ("_ingest_image_file", "_record_ingested_conversions",
                   "core.image_format", "normalize_to_png", "page-conversion",
                   "外部源文件全程保持原位", "源文件原位"):
@@ -16696,7 +16884,7 @@ def t170_force_redownload_keeps_old_image() -> None:
                 return _R(b"x" * 64)
             return io.BytesIO(self.payload)
 
-    with tempfile.TemporaryDirectory(prefix="t170dl_") as td:
+    with _SmokeTempDir(prefix="t170dl_") as td:
         tmp = Path(td)
         dl = tmp / "img"
         dl.mkdir()
@@ -16810,7 +16998,21 @@ def t171_png_ingest_commit_atomicity() -> None:
         def error(self, m):
             self.logs.append(str(m))
 
-    with tempfile.TemporaryDirectory(prefix="t171_") as td:
+    def _swap_fixture(src, dst) -> None:
+        """测试桩专用: 换图偶发 Windows 共享/占用拒绝时短暂重试, 持续失败直接抛出。"""
+        import time
+        for attempt in range(4):
+            try:
+                os.replace(src, dst)
+                return
+            except PermissionError as e:
+                if getattr(e, "winerror", None) not in (5, 32, 33):
+                    raise
+                if attempt == 3:
+                    raise
+                time.sleep(0.03)
+
+    with _SmokeTempDir(prefix="t171_") as td:
         tmp = Path(td)
         dl = tmp / "img"
         dl.mkdir()
@@ -17024,7 +17226,7 @@ def t171_png_ingest_commit_atomicity() -> None:
             orig_store = db.store_page_result
 
             def _store_then_swap(*a, **kw):
-                os.replace(str(later), str(old))   # 模拟另一操作在登记期间换了同名目标
+                _swap_fixture(str(later), str(old))   # 模拟另一操作在登记期间换了同名目标
                 raise RuntimeError("synthetic db write failure after target changed")
 
             db.store_page_result = _store_then_swap
@@ -17034,6 +17236,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                     old_rel="990801_p0.png", force_overwrite=True)
             finally:
                 db.store_page_result = orig_store
+            assert not later.exists(), "测试桩未完成换图: later.png 仍存在"
             assert not ok4c and conv4c.get("reason") == "register_failed", conv4c
             assert conv4c.get("target_changed") is True, conv4c
             assert conv4c.get("conflict") is True, conv4c
@@ -17072,7 +17275,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                         and ".vixiq-restore-" in Path(dst).name
                         and swap_hits["n"] == 0):
                     swap_hits["n"] += 1
-                    os.replace(str(later2), str(old))
+                    _swap_fixture(str(later2), str(old))
                 return r
 
             db.conn.executescript(
@@ -17086,6 +17289,7 @@ def t171_png_ingest_commit_atomicity() -> None:
             finally:
                 crawler_mod.shutil.copy2 = orig_copy2
                 db.conn.executescript("DROP TRIGGER IF EXISTS t171_loc5;")
+            assert not later2.exists(), "测试桩未完成换图: later2.png 仍存在"
             assert not ok4d and conv4d.get("reason") == "register_failed", conv4d
             assert swap_hits["n"] == 1, "回归未命中恢复候选复制期间的替换窗口"
             assert conv4d.get("target_changed") is True, conv4d
@@ -17279,7 +17483,7 @@ def t171_png_ingest_commit_atomicity() -> None:
             def _swap_then_unlink(path, ident):
                 if str(Path(path)) == str(new_png5) and swap_unlink["n"] == 0:
                     swap_unlink["n"] += 1
-                    os.replace(str(later_png), str(new_png5))
+                    _swap_fixture(str(later_png), str(new_png5))
                 return orig_unlink_identity(path, ident)
 
             db.conn.executescript(
@@ -17293,6 +17497,7 @@ def t171_png_ingest_commit_atomicity() -> None:
             finally:
                 crawler_mod.unlink_if_identity = orig_unlink_identity
                 db.conn.executescript("DROP TRIGGER IF EXISTS t171_loc7;")
+            assert not later_png.exists(), "测试桩未完成换图: later_803.png 仍存在"
             assert not ok11 and conv11.get("reason") == "register_failed", conv11
             assert swap_unlink["n"] == 1, "回归未命中跨格式最后一步的替换窗口"
             assert new_png5.is_file() and new_png5.read_bytes() == later_png_bytes, \
@@ -17329,7 +17534,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                 if (Path(dst).name.startswith(".vixiq-current-")
                         and swap_move["n"] == 0):
                     swap_move["n"] += 1
-                    os.replace(str(later3), str(old))
+                    _swap_fixture(str(later3), str(old))
                 return orig_rf(src, dst)
 
             db.conn.executescript(
@@ -17343,6 +17548,7 @@ def t171_png_ingest_commit_atomicity() -> None:
             finally:
                 c._replace_file = orig_rf
                 db.conn.executescript("DROP TRIGGER IF EXISTS t171_loc8;")
+            assert not later3.exists(), "测试桩未完成换图: later3.png 仍存在"
             assert not ok12 and conv12.get("reason") == "register_failed", conv12
             assert swap_move["n"] == 1, "回归未命中同格式最后一步的替换窗口"
             assert conv12.get("target_changed") is True, conv12
@@ -17429,7 +17635,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                 if (Path(dst) == old and ".vixiq-new-" in Path(src).name
                         and swap_after_publish["n"] == 0):
                     swap_after_publish["n"] += 1
-                    os.replace(str(later4), str(old))
+                    _swap_fixture(str(later4), str(old))
                 return r
 
             c._replace_file = _publish_then_swap
@@ -17439,6 +17645,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                     old_rel="990801_p0.png", force_overwrite=True)
             finally:
                 c._replace_file = orig_rf2
+            assert not later4.exists(), "测试桩未完成换图: later4.png 仍存在"
             assert not ok15 and conv15.get("reason") == "register_failed", conv15
             assert swap_after_publish["n"] == 1, "回归未命中发布后立即换图窗口"
             assert conv15.get("target_changed") is True, conv15
@@ -17474,7 +17681,7 @@ def t171_png_ingest_commit_atomicity() -> None:
                 if (Path(dst) == new_png5 and ".vixiq-new-" in Path(src).name
                         and swap_cross["n"] == 0):
                     swap_cross["n"] += 1
-                    os.replace(str(later_cross), str(new_png5))
+                    _swap_fixture(str(later_cross), str(new_png5))
                 return r
 
             c._replace_file = _cross_publish_then_swap
@@ -17484,6 +17691,8 @@ def t171_png_ingest_commit_atomicity() -> None:
                     old_rel="990803_p0.jpg", force_overwrite=True)
             finally:
                 c._replace_file = orig_rf3
+            assert not later_cross.exists(), \
+                "测试桩未完成换图: later_cross.png 仍存在"
             assert not ok16 and conv16.get("reason") == "register_failed", conv16
             assert swap_cross["n"] == 1, "回归未命中跨格式发布后立即换图窗口"
             assert new_png5.read_bytes() == later_cross_bytes, \
@@ -17570,7 +17779,7 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
-    with tempfile.TemporaryDirectory(prefix="t172jpg_") as td:
+    with _SmokeTempDir(prefix="t172jpg_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -17682,7 +17891,14 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
                 assert rec["source_md5"] == old_md5, rec
                 assert rec["md5"] == hashlib.md5(jpg.read_bytes()).hexdigest(), rec
                 assert rec["file_size_bytes"] == jpg.stat().st_size, rec
-            assert recycle_calls and str(p1) in recycle_calls[-1], recycle_calls
+            assert recycle_calls and len(recycle_calls[-1]) == 1, recycle_calls
+            claim = Path(recycle_calls[-1][0])
+            assert claim != p1, (claim, p1)
+            assert claim.parent.resolve() == p1.parent.resolve(), (claim, p1)
+            assert claim.name.startswith(".vixiq-recycle-"), claim
+            assert claim.suffix == ".tmp", claim
+            assert not claim.exists(), claim
+            assert not p1.exists(), p1
 
             # 重复操作: 已是 JPG 拒绝
             r = client.post("/api/library/convert-to-jpg",
@@ -17798,12 +18014,12 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
     for token in ("openJpgConvert", "applyJpgConvert", "retryJpgRecycle",
                   "fmtConversion", "convert-to-jpg/preview", "转为 JPG",
                   "白色背景", "来源未记录"):
         assert token in js, f"缺少前端 4B-2 接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "conversion", "conversion_files", "conversion_previews")
     for token in ("/api/library/convert-to-jpg/preview",
                   "/api/library/convert-to-jpg/retry-recycle",
                   "def api_library_convert_to_jpg", "_encode_jpg",
@@ -17830,7 +18046,7 @@ def t173_page_jpg_convert_safety() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
-    with tempfile.TemporaryDirectory(prefix="t173jpg_") as td:
+    with _SmokeTempDir(prefix="t173jpg_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -18173,7 +18389,7 @@ def t173_page_jpg_convert_safety() -> None:
                   "cancelJpgConvert", "lb-recycle-btn", "static_png",
                   "仅支持静态 PNG", "旧 PNG 待回收"):
         assert token in js, f"缺少前端返修接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "conversion", "conversion_files", "conversion_previews")
     for token in ("_JPG_PREVIEWS", "_jpg_preview_take", "os.rename(",
                   "pending_recycle_md5", "unsupported_format",
                   "current_is_pending"):
@@ -18201,7 +18417,7 @@ def t174_normalize_pending_preview_and_apply() -> None:
     from db.store import PixivDatabase, WSt, PSt, ReconcileReport
     from PIL import Image
 
-    with tempfile.TemporaryDirectory(prefix="t174norm_") as td:
+    with _SmokeTempDir(prefix="t174norm_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -18492,7 +18708,7 @@ def t174_normalize_pending_preview_and_apply() -> None:
     for token in ("normalize_pending", "openNormalizePreview", "applyNormalizePending",
                   "norm-recycle-old", "可转为 PNG", "同页冲突", "预览并转为 PNG"):
         assert token in js, f"缺少前端 4B-3 接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "normalize", "conversion_files", "conversion_previews")
     for token in ("normalize-pending/preview", "normalize-pending/apply",
                   "_NORMALIZE_PREVIEWS", "normalize_to_png", "recycle_old"):
         assert token in srv, f"缺少服务端 4B-3 接线 {token}"
@@ -18526,7 +18742,7 @@ def t175_normalize_pending_safety() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
-    with tempfile.TemporaryDirectory(prefix="t175norm_") as td:
+    with _SmokeTempDir(prefix="t175norm_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -18786,7 +19002,7 @@ def t175_normalize_pending_safety() -> None:
     for token in ("PNG 已入库，旧 JPG 仍保留", "旧文件仍占用磁盘",
                   "recycle_failed", "recycle_skipped"):
         assert token in js_src, f"缺少前端返修文案 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "normalize")
     for token in ("before_publish", "PublishRejected",
                   "discard_foreign_shell", "registered_md5", "format_choice",
                   "源文件在预览过程中发生变化"):
@@ -18819,7 +19035,7 @@ eval(fnSrc);
 normalizeApplyShowResult(payload.response, false);
 process.stdout.write(JSON.stringify(calls));
 """
-        with tempfile.TemporaryDirectory(prefix="t175js_") as jd:
+        with _SmokeTempDir(prefix="t175js_") as jd:
             jdir = Path(jd)
             (jdir / "fn.js").write_text(fn_src, encoding="utf-8")
             (jdir / "harness.js").write_text(harness, encoding="utf-8")
@@ -18895,7 +19111,7 @@ def t176_check_readonly_and_grouped_report() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
-    with tempfile.TemporaryDirectory(prefix="t176chk_") as td:
+    with _SmokeTempDir(prefix="t176chk_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -19105,7 +19321,7 @@ def t176_check_readonly_and_grouped_report() -> None:
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert "startLibraryCheck()" in html and "🔍 检查全部" in html, \
         "设置页主按钮应改为「检查全部」"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("check", "check_state", "check_steps", "check_report")
     for token in ("_ck_step_inspect", "write=False", "check_status",
                   '"inspect": true'):
         assert token in srv, f"缺少第 5 项服务端接线 {token}"
@@ -19153,7 +19369,7 @@ def t177_check_status_and_scope_safety() -> None:
         assert _wait_new_run(prev), "检查全部应在超时前结束"
 
     # ---------- ① 首次失败: 不能显示「尚未检查」 ----------
-    with tempfile.TemporaryDirectory(prefix="t177fail_") as td:
+    with _SmokeTempDir(prefix="t177fail_") as td:
         tmp = Path(td)
         orig_ud, orig_dr = upaths.user_data, upaths.data_root
         upaths.user_data = lambda rel: tmp / str(rel)   # 故意不创建 img 目录
@@ -19199,7 +19415,7 @@ def t177_check_status_and_scope_safety() -> None:
             _reset()
 
     # ---------- ② 扫描范围不完整 ----------
-    with tempfile.TemporaryDirectory(prefix="t177scope_") as td:
+    with _SmokeTempDir(prefix="t177scope_") as td:
         tmp = Path(td)
         img = tmp / "img"
         (img / "作者甲_1").mkdir(parents=True)
@@ -19339,7 +19555,7 @@ def t177_check_status_and_scope_safety() -> None:
             _reset()
 
     # ---------- ③ 503 项待补资料: 完整总数 + 末尾条目可查看 ----------
-    with tempfile.TemporaryDirectory(prefix="t177meta_") as td:
+    with _SmokeTempDir(prefix="t177meta_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -19400,7 +19616,7 @@ def t177_check_status_and_scope_safety() -> None:
     for token in ("检查未完成", "failed_at", "st.error", "scan_incomplete",
                   "openCheckItems", "查看全部", "metadata_missing_total"):
         assert token in js, f"缺少第 5 项返修前端接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("check", "check_state", "check_steps", "check_report")
     for token in ("failed_at", "last_success", "scan_incomplete",
                   "metadata_missing_total", "count_works_missing_metadata",
                   "check-items", "limit=100000"):
@@ -19439,7 +19655,7 @@ def t178_backup_restore_center() -> None:
                     data = _json.dumps(manifest, ensure_ascii=False).encode("utf-8")
                 zout.writestr(it, data)
 
-    with tempfile.TemporaryDirectory(prefix="t178bak_") as td:
+    with _SmokeTempDir(prefix="t178bak_") as td:
         tmp = Path(td)
         img = tmp / "img"
         img.mkdir()
@@ -20131,7 +20347,7 @@ def t178_backup_restore_center() -> None:
                     "恢复结束后被推迟的独立进程提交必须落在恢复后库中"
                 assert db.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             # 恢复前快照保留的是外部写入之前的状态
-            with tempfile.TemporaryDirectory(prefix="t178snap_") as tdx:
+            with _SmokeTempDir(prefix="t178snap_") as tdx:
                 with _zf.ZipFile(Path(bdir, snap_ext)) as zf:
                     zf.extract("pixiv.db", tdx)
                 scon = _sqlite3.connect(str(Path(tdx) / "pixiv.db"))
@@ -20154,7 +20370,7 @@ def t178_backup_restore_center() -> None:
                   "will_overwrite_current", "pages_changed", "manifest_matches",
                   "it.counts"):
         assert token in js, f"缺少第 6 项前端接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("backups", "backup_versions", "backup_jobs")
     for token in ("inspect_backup_zip", "BackupRestoreError", "db-backup/compare",
                   "db-backup/restore", "db-backup/save-as", "preview_token",
                   "preview_backup", "manifest_matches"):
@@ -20197,7 +20413,7 @@ def t179_backup_progress_jobs() -> None:
             time.sleep(0.03)
         raise AssertionError("任务超时")
 
-    with tempfile.TemporaryDirectory(prefix="t179_") as td:
+    with _SmokeTempDir(prefix="t179_") as td:
         tmp = Path(td)
         img = tmp / "img"
         (img / "作者A_1").mkdir(parents=True)
@@ -20219,7 +20435,8 @@ def t179_backup_progress_jobs() -> None:
             client = app.test_client()
 
             # 任务启动/轮询本身不能登记成图库数据变化 (否则会刷新并盖掉差异预览)
-            scopes, _ids = ws._scopes_for_request(
+            from web.system import dirty
+            scopes, _ids = dirty._scopes_for_request(
                 "/api/library/db-backup/job", "POST", {}, {})
             assert scopes == (), scopes
 
@@ -20348,7 +20565,7 @@ def t179_backup_progress_jobs() -> None:
                   "op-charge", "op-flow", "prefers-reduced-motion"):
         assert token in css, f"缺少备份进度样式 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "style.css?v=20261204af" in html and "app.js?v=20261204af" in html
+    assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
 
 
 def t180_r18_tag_field_sync() -> None:
@@ -20367,7 +20584,7 @@ def t180_r18_tag_field_sync() -> None:
     def r18_tags(names):
         return [n for n in names if store.is_r18_tag_key(n)]
 
-    with tempfile.TemporaryDirectory(prefix="t180_") as td:
+    with _SmokeTempDir(prefix="t180_") as td:
         tmp = Path(td)
         with PixivDatabase(str(tmp / "pixiv.db")) as db:
             db.upsert_author("1", "作者R")
@@ -20501,7 +20718,7 @@ def t181_wallpaper_library_originals() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from core.wallpaper_index import upsert_wall_file
 
-    with tempfile.TemporaryDirectory(prefix="t181_") as td:
+    with _SmokeTempDir(prefix="t181_") as td:
         tmp = Path(td)
         wall = tmp / "wall"
         wall.mkdir()
@@ -20554,7 +20771,7 @@ def t181_wallpaper_library_originals() -> None:
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'data-wf-scope="library"' in html and '>壁纸库</button>' in html
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
     # 排序按钮在第一行; 隐藏的 #wf-sort 状态载体仍在筛选行内, 供旧逻辑/断言使用
     filters_i, sort_i, extra_i = html.index('id="wf-filters"'), html.index('id="wf-sort"'), \
         html.index('id="wf-extra-tools"')
@@ -20605,7 +20822,7 @@ def t182_backup_progress_boundaries() -> None:
             time.sleep(0.03)
         raise AssertionError("任务超时")
 
-    with tempfile.TemporaryDirectory(prefix="t182_") as td:
+    with _SmokeTempDir(prefix="t182_") as td:
         tmp = Path(td)
         img = tmp / "img" / "作者A_1"
         img.mkdir(parents=True)
@@ -20831,7 +21048,7 @@ def t182_backup_progress_boundaries() -> None:
         "  console.log('NODE OK');\n"
         " })().catch(e=>{console.error(e);process.exit(1);});\n"
     )
-    with tempfile.TemporaryDirectory(prefix="t182js_") as jd:
+    with _SmokeTempDir(prefix="t182js_") as jd:
         js_path = Path(jd) / "check.js"
         js_path.write_text(node_src, encoding="utf-8")
         r = _subprocess.run(["node", str(js_path)], capture_output=True,
@@ -20839,10 +21056,15 @@ def t182_backup_progress_boundaries() -> None:
         assert r.returncode == 0 and "NODE OK" in (r.stdout or ""), \
             (r.returncode, r.stdout, r.stderr)
 
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "backups", "backup_jobs", "backup_versions")
     for token in ("_backup_job_expired", "finished_at", "failed_index",
                   "_BACKUP_COPY_HOOK", "os.link"):
         assert token in srv, f"缺少服务端返修接线 {token}"
+    _server_source = _library_source("server")
+    assert "get_copy_hook=lambda: _BACKUP_COPY_HOOK" in _server_source, \
+        "server.py 缺少 get_copy_hook=lambda: _BACKUP_COPY_HOOK 接线"
+    _backups_source = _library_source("backups")
+    assert "get_copy_hook()" in _backups_source, "library_backups.py 缺少 get_copy_hook() 调用"
     for token in ("failedIndex", "cls.push('failed')", "bkTransientNote",
                   "BK_POLL_RETRY_MAX", "连接暂时中断，正在重新查看状态",
                   "状态未知", "bkResumeJob", "op-slot", "bkRenderProgress(slot"):
@@ -20862,11 +21084,12 @@ def t183_wallpaper_library_safety_grading() -> None:
     import tempfile
     import json as _json
     import subprocess as _subprocess
+    from unittest.mock import patch
     import utils.paths as upaths
     import web.server as ws
     from db.store import PixivDatabase, WSt, PSt
 
-    with tempfile.TemporaryDirectory(prefix="t183_") as td:
+    with _SmokeTempDir(prefix="t183_") as td:
         tmp = Path(td)
         root = tmp / "img"
         files = {
@@ -20929,8 +21152,11 @@ def t183_wallpaper_library_safety_grading() -> None:
         ws.candidates_dir = lambda: None
         ws._wallpaper_file = lambda: None
         try:
-            client = ws.create_app().test_client()
-            j = client.get("/api/wallpaper/files").get_json()
+            # 这里验证的是安全模式下的字节核验，不能依赖本机是否开启安全模式。
+            cfg = {**ws._config, "safemode": {"enabled": True}}
+            with patch.object(ws, "load_config", return_value=cfg):
+                client = ws.create_app().test_client()
+                j = client.get("/api/wallpaper/files").get_json()
             assert j["ok"] is True, j
             lib = {x["rel"]: x for x in j["library_items"]}
             expect = {
@@ -20984,7 +21210,7 @@ def t183_wallpaper_library_safety_grading() -> None:
         "console.log(JSON.stringify({known:mark(known),r18:mark(r18),"
         "unknown:mark(unknown),conflict:mark(conflict),lbKnown,lbUnknown}));\n"
     )
-    with tempfile.TemporaryDirectory(prefix="t183js_") as jd:
+    with _SmokeTempDir(prefix="t183js_") as jd:
         js_path = Path(jd) / "check.js"
         js_path.write_text(node_src, encoding="utf-8")
         r = _subprocess.run(["node", str(js_path)], capture_output=True,
@@ -20996,11 +21222,15 @@ def t183_wallpaper_library_safety_grading() -> None:
 
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
     trace = (PROJECT_ROOT / "core" / "wallpaper_trace.py").read_text(encoding="utf-8")
+    ms = (PROJECT_ROOT / "web" / "media" / "media_safety.py").read_text(encoding="utf-8")
     for token in ("p.trashed_at IS NULL", "a.deleted_at IS NULL",
                   "LOWER(REPLACE(p.local_path, char(92), '/'))"):
         assert token in trace, f"缺少壁纸库安全分级接线 {token}"
-    for token in ("len(usable) > 1", "combine_ratings(ratings)"):
-        assert token in srv, f"缺少壁纸库安全分级接线 {token}"
+    # 图库原图冲突判定与分级合成随九函数迁到 web/media/media_safety.py
+    for token in ("len(usable) > 1", "combine_ratings(ratings)", "_library_media_rating"):
+        assert token in ms, f"缺少壁纸库安全分级接线 media_safety {token}"
+    for token in ("media.safe_media_response", "media_safety", "combine_ratings"):
+        assert token in srv, f"缺少壁纸库安全分级接线 server {token}"
     for token in ("safeThumb(f.thumb, f)", "f.is_r18 == null ? 1 : f.is_r18"):
         assert token in js, f"缺少壁纸库安全分级前端接线 {token}"
 
@@ -21039,7 +21269,7 @@ def t184_wallpaper_toolbar_layout() -> None:
     # 详情入口只保留工具栏摘要上的 ⓘ; 工具菜单与上方独立大按钮不再各放一份
     assert html.count('id="wf-folder-info-btn"') == 1
     assert '<span>壁纸夹信息</span>' not in html
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
     js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
     for token in ("WF_SCOPE_STATE", "initWallpaperToolbarLayout", "wallSyncSortUI",
@@ -21144,7 +21374,7 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """
-    with tempfile.TemporaryDirectory(prefix="t184js_") as jd:
+    with _SmokeTempDir(prefix="t184js_") as jd:
         js_path = Path(jd) / "check.js"
         js_path.write_text(node_src, encoding="utf-8")
         r = _subprocess.run(["node", str(js_path)], capture_output=True,
@@ -21213,7 +21443,7 @@ def t185_author_toolbar_layout() -> None:
         assert token in html, f"缺少作者工具栏结构 {token}"
     assert "authors-more-btn" not in html and "authors-more-menu" not in html, \
         "作者操作总下拉应已移除"
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     for token in ("authorsNextSort", "authorsFilterCount", "authorsSyncSortUI",
@@ -21248,7 +21478,7 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """
-    with tempfile.TemporaryDirectory(prefix="t185js_") as jd:
+    with _SmokeTempDir(prefix="t185js_") as jd:
         js_path = Path(jd) / "check.js"
         js_path.write_text(node_src, encoding="utf-8")
         r = _subprocess.run(["node", str(js_path)], capture_output=True,
@@ -21275,7 +21505,7 @@ def t186_tidy_progress() -> None:
     import web.server as _ws
     from db.store import PixivDatabase as _DB
 
-    with tempfile.TemporaryDirectory(prefix="t186_") as td:
+    with _SmokeTempDir(prefix="t186_") as td:
         root = _Path(td)
         img = root / "img"
         (img / "old").mkdir(parents=True)
@@ -21326,12 +21556,12 @@ def t186_tidy_progress() -> None:
                   "已处理 ${execDone}／${total} 项",
                   "已处理 ${rdone}／${rtotal} 个目录", "清理空目录"):
         assert token in js, f"缺少整理进度接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "tidy")
     for token in ("progress_cb", "_tidy_jobs", "api_library_tidy_apply_job",
                   "api_library_tidy_apply_job_status", 'stage"] = "清理空目录"',
                   "rmdir_done"):
         assert token in srv, f"缺少整理进度服务端 {token}"
-    assert "20261204af" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    assert _EXPECTED_FRONTEND_VERSION in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21344,28 +21574,26 @@ def t187_tidy_concurrency_and_results() -> None:
     3) 注入一次移动失败: 其他项完成, failed 保留原因, 计数包含失败项。
     4) 无空目录候时不发清理阶段; 只清空目录时执行分母为 0、清理分母为 2。
     """
-    import tempfile
     import threading
     import time
     from pathlib import Path as _Path
+    from unittest.mock import patch
 
     import web.server as _ws
     import utils.paths as upaths
     from db.store import PixivDatabase as _DB
 
     # 1) 并发 + 旧同步入口互斥
-    demo = _Path(tempfile.mkdtemp(prefix="t187job_", dir=PROJECT_ROOT / "_dev_runtime"))
-    orig_user_data = upaths.user_data
-    orig_data_root = upaths.data_root
-    upaths.user_data = lambda rel: demo / str(rel)
-    upaths.data_root = lambda: demo
-    (demo / "img").mkdir(parents=True, exist_ok=True)
-    with _DB(str(demo / "pixiv.db")):
-        pass
     gate = threading.Event()
     started = threading.Event()
     calls = []
-    orig_apply = _ws._tidy_apply_plans
+
+    workers = []
+
+    def _capture_thread(*args, **kwargs):
+        worker = threading.Thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
 
     def fake_apply(db, img_root, plan_ids=None, expected=None, progress_cb=None):
         calls.append(1)
@@ -21374,40 +21602,52 @@ def t187_tidy_concurrency_and_results() -> None:
         return {"renamed": 0, "moved": 0, "filenamed": 0, "rmdirs": 0,
                 "rmdir_kept": 0, "failed": [], "stale": [], "db_failed": []}
 
-    _ws._tidy_apply_plans = fake_apply
-    app = _ws.create_app()
-    client = app.test_client()
-    try:
-        r1 = client.post("/api/library/tidy/apply/job", json={"plans": [], "expected": []})
-        assert r1.status_code == 200, r1.get_data(as_text=True)
-        job_id = r1.get_json()["job_id"]
-        assert started.wait(5), "任务线程没有进入整理器"
-        r2 = client.post("/api/library/tidy/apply/job", json={"plans": [], "expected": []})
-        j2 = r2.get_json()
-        assert r2.status_code == 200 and j2["job_id"] == job_id, j2
-        assert j2.get("reused") is True, j2
-        r3 = client.post("/api/library/tidy/apply", json={"plans": [], "expected": []})
-        assert r3.status_code == 409, r3.status_code
-        assert r3.get_json().get("job_id") == job_id, r3.get_json()
-        j = client.get(f"/api/library/tidy/apply/job/{job_id}").get_json()
-        assert j["planned"] is False and j["total"] == 0, j
-        gate.set()
-        end = time.time() + 10
-        while time.time() < end:
-            j = client.get(f"/api/library/tidy/apply/job/{job_id}").get_json()
-            if j["state"] != "running":
-                break
-            time.sleep(0.05)
-        assert j["state"] == "done" and j["planned"] is True, j
-        assert len(calls) == 1, f"执行器进入 {len(calls)} 次"
-    finally:
-        gate.set()
-        _ws._tidy_apply_plans = orig_apply
-        upaths.user_data = orig_user_data
-        upaths.data_root = orig_data_root
+    with _SmokeTempDir(prefix="t187job_") as td:
+        demo = _Path(td).resolve()
+        with (
+            patch.object(upaths, "user_data", lambda rel: demo / str(rel)),
+            patch.object(upaths, "data_root", lambda: demo),
+            patch.object(_ws, "_tidy_apply_plans", fake_apply),
+            patch.object(_ws.library_tidy, "threading", wraps=threading) as tidy_threading,
+        ):
+            # 只捕获整理任务创建的线程，避免测试失败时后台仍在访问临时库。
+            tidy_threading.Thread.side_effect = _capture_thread
+            (demo / "img").mkdir(parents=True, exist_ok=True)
+            with _DB(str(demo / "pixiv.db")):
+                pass
+            app = _ws.create_app()
+            client = app.test_client()
+            try:
+                r1 = client.post("/api/library/tidy/apply/job", json={"plans": [], "expected": []})
+                assert r1.status_code == 200, r1.get_data(as_text=True)
+                job_id = r1.get_json()["job_id"]
+                assert started.wait(5), "任务线程没有进入整理器"
+                r2 = client.post("/api/library/tidy/apply/job", json={"plans": [], "expected": []})
+                j2 = r2.get_json()
+                assert r2.status_code == 200 and j2["job_id"] == job_id, j2
+                assert j2.get("reused") is True, j2
+                r3 = client.post("/api/library/tidy/apply", json={"plans": [], "expected": []})
+                assert r3.status_code == 409, r3.status_code
+                assert r3.get_json().get("job_id") == job_id, r3.get_json()
+                j = client.get(f"/api/library/tidy/apply/job/{job_id}").get_json()
+                assert j["planned"] is False and j["total"] == 0, j
+                gate.set()
+                end = time.time() + 10
+                while time.time() < end:
+                    j = client.get(f"/api/library/tidy/apply/job/{job_id}").get_json()
+                    if j["state"] != "running":
+                        break
+                    time.sleep(0.05)
+                assert j["state"] == "done" and j["planned"] is True, j
+                assert len(calls) == 1, f"执行器进入 {len(calls)} 次"
+            finally:
+                gate.set()
+                for worker in workers:
+                    if worker.ident is not None:
+                        worker.join()
 
     # 2) 部分失败 / 无空目录 / 只清空目录
-    with tempfile.TemporaryDirectory(prefix="t187apply_") as td:
+    with _SmokeTempDir(prefix="t187apply_") as td:
         root = _Path(td)
         img = root / "img"
         img.mkdir()
@@ -21472,11 +21712,13 @@ def t187_tidy_concurrency_and_results() -> None:
     for token in ("_tidyRun", "tidyRunWatch", "tidyResumeRun", "tidyShowResult",
                   "正在核对整理计划", "失败（${fail} 项）", "跳过 / 状态已变化"):
         assert token in js, f"缺少整理返修接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "tidy")
     for token in ("_tidy_run_guard", '"reused": True', '"planned": False',
-                  "整理正在执行中", "if rmdir_total:"):
+                  "整理正在执行中"):
         assert token in srv, f"缺少整理返修服务端 {token}"
-    assert "20261204af" in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
+    tidy_apply = _library_source("tidy_apply")
+    assert "if rmdir_total:" in tidy_apply, "缺少整理返修服务端 if rmdir_total:"
+    assert _EXPECTED_FRONTEND_VERSION in (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
 
 
@@ -21503,7 +21745,7 @@ def t188_import_progress_jobs() -> None:
     import utils.paths as upaths
     from db.store import PixivDatabase as _DB
 
-    with tempfile.TemporaryDirectory(prefix="t188_") as td:
+    with _SmokeTempDir(prefix="t188_") as td:
         root = _Path(td)
         img = root / "img"
         img.mkdir()
@@ -21836,7 +22078,7 @@ def t188_import_progress_jobs() -> None:
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert "源文件进回收站" not in html, "导入按钮不得再提示源文件进回收站"
     assert "外部源文件保持原位" in html, "导入按钮应说明源文件保持原位"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("server", "imports", "import_plans")
     for token in ("_import_build_plan", "_import_execute_plan", "_import_jobs",
                   "api_library_import_from_path_job",
                   "api_library_import_from_path_job_status",
@@ -21847,7 +22089,7 @@ def t188_import_progress_jobs() -> None:
                   "source_changed", "_src_state", "expected=snapshot",
                   '"源文件已变化"', '"源文件已消失"'):
         assert token in srv, f"缺少导入进度服务端 {token}"
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t189_shared_progress_controls() -> None:
@@ -21873,7 +22115,7 @@ def t189_shared_progress_controls() -> None:
     assert "_tidyRunPromise" not in js and "_importRunPromise" not in js, \
         "旧轮询 Promise 应并入 _opTracks"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t190_shared_progress_owner_timeout_a11y() -> None:
@@ -21899,7 +22141,7 @@ def t190_shared_progress_owner_timeout_a11y() -> None:
         assert token in js, f"缺少共用进度返修接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'aria-live="polite"' in html and 'aria-atomic="true"' in html
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in (".sr-only", ".op-progress.op-fade-in",
                   ".op-progress.op-fade-in.op-shown",
@@ -21925,7 +22167,7 @@ def t191_late_response_and_scan_announce() -> None:
                   "aborted|terminated", "任务查询超时"):
         assert token in js, f"缺少迟到回包/扫描播报接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t192_starting_resume_busy_retry_scan_text() -> None:
@@ -21950,7 +22192,7 @@ def t192_starting_resume_busy_retry_scan_text() -> None:
                   "任务查询超时"):
         assert token in js, f"缺少启动重开/忙响应/扫描文案接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t193_import_start_failure_resume() -> None:
@@ -21968,7 +22210,7 @@ def t193_import_start_failure_resume() -> None:
                   "重新选择"):
         assert token in js, f"缺少导入启动失败收尾接线 {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
 
 
 def t194_ingest_auto_png_setting() -> None:
@@ -22847,24 +23089,26 @@ def t194_ingest_auto_png_setting() -> None:
         del_sync = img / "sync_del" / "locked.jpg"
         _mk(del_sync, "JPEG", (81, 82, 83))
         del_sha = _sha(del_sync)
-        orig_unlink = Path.unlink
+        import utils.file_identity as _ufi
+        orig_unlink_identity_sync = _ufi.unlink_if_identity
         locked = del_sync.resolve()
+        sync_hits = []
 
-        def _deny_unlink(self, *a, **k):
+        def _deny_unlink_sync(path, expected):
             try:
-                if self.resolve() == locked:
-                    raise PermissionError("synthetic locked file")
-            except PermissionError:
-                raise
+                if Path(path).resolve() == locked:
+                    sync_hits.append(str(path))
+                    return ("kept", "模拟文件占用")
             except Exception:
                 pass
-            return orig_unlink(self, *a, **k)
-        Path.unlink = _deny_unlink
+            return orig_unlink_identity_sync(path, expected)
+        _ufi.unlink_if_identity = _deny_unlink_sync
         try:
             r = client.post("/api/library/sync")
         finally:
-            Path.unlink = orig_unlink
+            _ufi.unlink_if_identity = orig_unlink_identity_sync
         j = r.get_json()
+        assert sync_hits, "故障注入未命中: utils.file_identity.unlink_if_identity 未被调用"
         assert j["auto_png_errors"], j
         assert del_sync.is_file() and _sha(del_sync) == del_sha
         assert (img / "sync_del" / "locked.png").is_file()
@@ -22907,22 +23151,24 @@ def t194_ingest_auto_png_setting() -> None:
         _mk(clean_src, "JPEG", (33, 44, 55))
         clean_old_bytes = clean_src.read_bytes()
         clean_locked = clean_src.resolve()
-        orig_unlink_clean = Path.unlink
+        import utils.file_identity as _ufi
+        orig_unlink_identity_clean = _ufi.unlink_if_identity
+        clean_hits = []
 
-        def _deny_clean_unlink(self, *a, **k):
+        def _deny_clean_unlink(path, expected):
             try:
-                if self.resolve() == clean_locked:
-                    raise PermissionError("synthetic locked original")
-            except PermissionError:
-                raise
+                if Path(path).resolve() == clean_locked:
+                    clean_hits.append(str(path))
+                    return ("kept", "模拟文件占用")
             except Exception:
                 pass
-            return orig_unlink_clean(self, *a, **k)
-        Path.unlink = _deny_clean_unlink
+            return orig_unlink_identity_clean(path, expected)
+        _ufi.unlink_if_identity = _deny_clean_unlink
         try:
             client.post("/api/library/sync")
         finally:
-            Path.unlink = orig_unlink_clean
+            _ufi.unlink_if_identity = orig_unlink_identity_clean
+        assert clean_hits, "故障注入未命中: utils.file_identity.unlink_if_identity 未被调用"
         with PixivDatabase(str(tmp / "pixiv.db")) as dbq:
             rec = dbq.get_page_conversion("992001", 0)
             assert rec and rec["local_path"] == "sync_clean/992001_p0.png", rec
@@ -23650,8 +23896,13 @@ def t194_ingest_auto_png_setting() -> None:
         assert "可手动转为 PNG" in js and "auto_png_errors" in js
         assert "静态图片统一转 PNG" not in js and "静态图片统一转为 PNG" not in js, \
             "不得再写死统一转 PNG 文案"
-        srv_src = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        assert "auto_png_errors" in srv_src and "write=False" in srv_src
+        # 对账说明已从 server 迁入 library_reconcile.py, 只能在那里校验 write=False
+        reconcile_src = _library_source("reconcile")
+        assert "auto_png_errors" in _library_source("catalog"), \
+            "catalog 路由仍要透出 auto_png_errors"
+        assert "write=False" in reconcile_src, "对账说明须保持只报告不改库"
+        assert "services.cached_reconcile(force=False, write=False)" in _library_source("catalog"), \
+            "catalog 必须以 write=False 调用对账"
         rs_src = (PROJECT_ROOT / "core" / "reverse_search.py").read_text(encoding="utf-8")
         assert "actual_page" in rs_src and "_resolve_archive_target" in rs_src
         db_src = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
@@ -23659,7 +23910,7 @@ def t194_ingest_auto_png_setting() -> None:
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         _close_css = css.split(".lightbox-close {", 1)[1].split("}", 1)[0]
         assert "z-index: 20" in _close_css, "放大态 ✕ 必须压在图片容器之上才能一点就关"
-        assert "20261204af" in html
+        assert _EXPECTED_FRONTEND_VERSION in html
     finally:
         for _d in dbs:
             try:
@@ -23953,7 +24204,7 @@ def t195_normalize_png_progress() -> None:
                       "normalizeApplyShowError", "normalizeApplyRetryFailed",
                       "重试预览", "重试转换"):
             assert token in js, f"批量转 PNG 进度接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_normalize_job_ownership.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_normalize_job_ownership.cjs"
         nr = _subprocess.run(
             ["node", str(node_test)], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=60)
@@ -23961,7 +24212,7 @@ def t195_normalize_png_progress() -> None:
             (nr.returncode, nr.stdout, nr.stderr)
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
             encoding="utf-8")
-        assert "app.js?v=20261204af" in html and "style.css?v=20261204af" in html
+        assert f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html and f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html
     finally:
         cif.normalize_to_png = orig_norm
         ucfg.ingest_auto_png = patched
@@ -23988,9 +24239,9 @@ def t196_jpg_progress_ui() -> None:
         assert token in js, f"单张转 JPG 进度接线缺失: {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
         encoding="utf-8")
-    assert "app.js?v=20261204af" in html and "style.css?v=20261204af" in html
+    assert f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html and f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html
 
-    node_test = PROJECT_ROOT / "autotest" / "test_jpg_progress_ui.cjs"
+    node_test = PROJECT_ROOT / "autotest" / "ui" / "test_jpg_progress_ui.cjs"
     nr = _subprocess.run(
         ["node", str(node_test)], capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=60)
@@ -24014,6 +24265,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
 
     import utils.paths as upaths
     import web.server as ws
+    from web.media import thumb_cache, thumbs as thumb_tasks
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
@@ -24026,36 +24278,32 @@ def t197_thumbs_cache_scope_and_task() -> None:
     orig = (upaths.user_data, upaths.data_root, upaths.user_config_path,
             ws._config["paths"].get("img_subdir"),
             ws._config["paths"].get("input_subdir"),
-            ws.candidates_dir, ws._wallpaper_file, ws._thumb_dir_cache)
+            ws.candidates_dir, ws._wallpaper_file)
     upaths.user_data = lambda rel: tmp / str(rel)
     upaths.data_root = lambda: tmp
     upaths.user_config_path = lambda: tmp / "user.json"
     ws._config.setdefault("paths", {})["img_subdir"] = "img"
     ws._config["paths"]["input_subdir"] = "input"
-    ws._thumb_dir_cache = None
     ws.candidates_dir = lambda _wf: wall
     ws._wallpaper_file = lambda: None
-    ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-    ws._thumb_warm_state.update(running=False, done=False, abort=False)
-    with ws._thumb_task_lock:
-        ws._thumb_task.clear()
-        ws._thumb_task.update({"id": "", "kind": "", "state": "idle", "stage": "",
-                               "done": 0, "total": 0, "message": "",
-                               "result": None, "error": None,
-                               "created_at": None, "finished_at": None})
+    thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+    thumb_tasks._thumb_warm_state.update(running=False, done=False, abort=False)
 
     def _mk(p: Path, color, fmt: str) -> None:
         Image.new("RGB", (10, 8), color).save(p, fmt)
 
     def _reset_task_idle() -> None:
-        with ws._thumb_task_lock:
-            ws._thumb_task.clear()
-            ws._thumb_task.update({"id": "", "kind": "", "state": "idle",
-                                   "stage": "", "done": 0, "total": 0,
-                                   "message": "", "result": None, "error": None,
-                                   "created_at": None, "finished_at": None})
+        with thumb_tasks._thumb_task_lock:
+            thumb_tasks._thumb_task.clear()
+            thumb_tasks._thumb_task.update({
+                "id": "", "kind": "", "state": "idle", "stage": "",
+                "done": 0, "total": 0, "message": "", "result": None,
+                "error": None, "created_at": None, "finished_at": None,
+            })
 
     try:
+        _reset_task_idle()
+        services = ws._thumb_services()
         files = [
             (img / "a.bmp", "img", img, (1, 2, 3), "BMP"),
             (img / "b.tif", "img", img, (4, 5, 6), "TIFF"),
@@ -24067,25 +24315,25 @@ def t197_thumbs_cache_scope_and_task() -> None:
             _mk(p, color, fmt)
         for p, root_key, base, _color, _fmt in files:
             rel = p.relative_to(base).as_posix()
-            assert ws._get_thumb(p, root_key, rel) is not None, (root_key, rel)
+            assert thumb_cache._get_thumb(p, root_key, rel) is not None, (root_key, rel)
 
         with PixivDatabase(str(tmp / "pixiv.db")) as db:
             db.change_work_status("971001", WSt.DONE, title="缺图", total_pages=1)
             db.mark_page_status("971001", 0, PSt.DONE, local_path="missing.jpg")
-        miss_stable = ws._stable_thumb_path("img", "missing.jpg")
+        miss_stable = thumb_cache._stable_thumb_path("img", "missing.jpg")
         miss_stable.write_bytes(b"stable-missing")
 
-        thumbs = ws._thumb_dir()
+        thumbs = thumb_cache._thumb_dir()
         valid_paths = {p for p in thumbs.iterdir() if p.is_file()}
         stale = [thumbs / f"stale_{i}.jpg" for i in range(3)]
         for p in stale:
             p.write_bytes(b"dead")
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
 
-        total_n, orphans, skipped = ws._thumbs_orphan_count()
+        total_n, orphans, skipped = thumb_cache._thumbs_orphan_count(services)
         assert not skipped, skipped
         assert orphans == 3, (total_n, orphans)
-        res = ws._clear_thumbs_orphans()
+        res = thumb_cache._clear_thumbs_orphans(services)
         assert res["scan_complete"] and res["deleted"] == 3 and not res["failed"], res
         assert all(p.exists() for p in valid_paths), "有效缩略图被误删"
         assert not any(p.exists() for p in stale), "失效缩略图未清掉"
@@ -24094,20 +24342,20 @@ def t197_thumbs_cache_scope_and_task() -> None:
         ws.candidates_dir = lambda _wf: tmp / "wall-offline"
         stale2 = thumbs / "stale_wall.jpg"
         stale2.write_bytes(b"dead")
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-        res2 = ws._clear_thumbs_orphans()
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        res2 = thumb_cache._clear_thumbs_orphans(services)
         assert res2["deleted"] == 0 and "wall" in res2["skipped_roots"], res2
         assert stale2.exists(), "根不可用时不得删除任何缓存"
 
         ws.candidates_dir = lambda _wf: wall
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-        res3 = ws._clear_thumbs_orphans()
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        res3 = thumb_cache._clear_thumbs_orphans(services)
         assert res3["deleted"] == 1, res3
-        st = ws._thumbs_stats()
+        st = thumb_tasks._thumbs_stats(services)
         assert st["orphans"] == 0 and st["scan_complete"] is True, st
 
         # 已配置壁纸目录离线: candidates_dir 虽能回退到别的目录, 也不能误删壁纸缓存
-        wall_cache = ws._thumb_cache_path(wall / "e.jpg", "wall", "e.jpg")
+        wall_cache = thumb_cache._thumb_cache_path(wall / "e.jpg", "wall", "e.jpg")
         assert wall_cache is not None and wall_cache.is_file()
         fallback = tmp / "fallback_wall"
         fallback.mkdir(exist_ok=True)
@@ -24120,8 +24368,8 @@ def t197_thumbs_cache_scope_and_task() -> None:
         wall_offline = tmp / "wall-offline-dir"
         wall.rename(wall_offline)
         try:
-            ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-            res_cfg = ws._clear_thumbs_orphans()
+            thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+            res_cfg = thumb_cache._clear_thumbs_orphans(services)
             assert res_cfg["deleted"] == 0 and "wall" in res_cfg["skipped_roots"], res_cfg
             assert wall_cache.is_file(), "已配置壁纸目录离线时误删了壁纸缓存"
         finally:
@@ -24129,8 +24377,8 @@ def t197_thumbs_cache_scope_and_task() -> None:
             (tmp / "user.json").unlink(missing_ok=True)
             ws.candidates_dir = lambda _wf: wall
             ws._wallpaper_file = lambda: None
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-        res_online = ws._clear_thumbs_orphans()
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        res_online = thumb_cache._clear_thumbs_orphans(services)
         assert res_online["deleted"] == 0, res_online
         assert wall_cache.is_file(), "壁纸目录重新上线后有效缓存应保留"
 
@@ -24139,7 +24387,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
         client = app.test_client()
         for i in range(5):
             (thumbs / f"task_stale_{i}.jpg").write_bytes(b"x")
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
         r = client.post("/api/thumbs/task", json={"action": "clear-orphans"})
         assert r.status_code == 200, r.get_json()
         task = r.get_json()["task"]
@@ -24163,11 +24411,11 @@ def t197_thumbs_cache_scope_and_task() -> None:
         (thumbs / "clear_a.jpg").write_bytes(b"x")
         (thumbs / "clear_b.jpg").write_bytes(b"x")
         before_clear = {p.name for p in thumbs.iterdir() if p.is_file()}
-        ws._thumb_warm_state.update(running=True, done=False, abort=False)
+        thumb_tasks._thumb_warm_state.update(running=True, done=False, abort=False)
 
         def _stop_warm() -> None:
             time.sleep(0.25)
-            ws._thumb_warm_state["running"] = False
+            thumb_tasks._thumb_warm_state["running"] = False
 
         threading.Thread(target=_stop_warm, daemon=True).start()
         r = client.post("/api/thumbs/task", json={"action": "clear"})
@@ -24191,13 +24439,8 @@ def t197_thumbs_cache_scope_and_task() -> None:
         with PixivDatabase(str(tmp / "pixiv.db")) as db:
             db.change_work_status("971002", WSt.DONE, title="预热", total_pages=1)
             db.mark_page_status("971002", 0, PSt.DONE, local_path="warm_a.jpg")
-        ws._thumb_warm_state.update(running=False, done=False, abort=False)
-        with ws._thumb_task_lock:
-            ws._thumb_task.clear()
-            ws._thumb_task.update({"id": "", "kind": "", "state": "idle", "stage": "",
-                                   "done": 0, "total": 0, "message": "",
-                                   "result": None, "error": None,
-                                   "created_at": None, "finished_at": None})
+        thumb_tasks._thumb_warm_state.update(running=False, done=False, abort=False)
+        _reset_task_idle()
         r = client.post("/api/thumbs/task", json={"action": "warm"})
         assert r.status_code == 200, r.get_json()
         task = r.get_json()["task"]
@@ -24213,7 +24456,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
         assert int(wr.get("total") or 0) >= 1, wr
         assert int(wr.get("generated") or 0) >= 1, wr
         assert int(wr.get("failed") or 0) == 0, wr
-        assert ws._thumb_cached(img / "warm_a.jpg", "img", "warm_a.jpg")
+        assert thumb_cache._thumb_cached(img / "warm_a.jpg", "img", "warm_a.jpg")
 
         # 删除失败: 结果按「已处理 / 成功 / 未清理」给出真实原因
         bad = thumbs / "bad_unlink.jpg"
@@ -24227,8 +24470,8 @@ def t197_thumbs_cache_scope_and_task() -> None:
 
         Path.unlink = _bad_unlink
         try:
-            ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
-            res_bad = ws._clear_thumbs_orphans()
+            thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+            res_bad = thumb_cache._clear_thumbs_orphans(services)
         finally:
             Path.unlink = orig_unlink
         assert res_bad["total"] == 1 and res_bad["deleted"] == 0, res_bad
@@ -24264,7 +24507,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
 
         # 预热线程启动失败: 失败终态 + 解锁, 下一次正常预热可成功
         import types as _types
-        orig_threading = ws.threading
+        from unittest.mock import patch
 
         class _BadThread:
             def __init__(self, *a, **k):
@@ -24273,19 +24516,16 @@ def t197_thumbs_cache_scope_and_task() -> None:
             def start(self):
                 raise RuntimeError("模拟线程启动失败")
 
-        ws.threading = _types.SimpleNamespace(Thread=_BadThread)
         _reset_task_idle()
-        try:
+        with patch.object(thumb_tasks, "threading", _types.SimpleNamespace(Thread=_BadThread)):
             rf = client.post("/api/thumbs/task", json={"action": "warm"})
             assert rf.status_code == 500, rf.get_json()
             tf = client.get("/api/thumbs/task").get_json()["task"]
             assert tf.get("state") == "error", tf
             assert "模拟线程启动失败" in (tf.get("error") or ""), tf
-            assert ws._thumb_warm_state["running"] is False
-            assert ws._thumb_warm_thread is None
-        finally:
-            ws.threading = orig_threading
-        ws._thumb_warm_state.update(running=False, done=False, abort=False)
+            assert thumb_tasks._thumb_warm_state["running"] is False
+            assert thumb_tasks._thumb_warm_thread is None
+        thumb_tasks._thumb_warm_state.update(running=False, done=False, abort=False)
         r = client.post("/api/thumbs/task", json={"action": "warm"})
         assert r.status_code == 200, r.get_json()
         task = r.get_json()["task"]
@@ -24311,23 +24551,23 @@ def t197_thumbs_cache_scope_and_task() -> None:
         for token in ("🧹 清理失效缩略图", "🗑️ 清空缩略图缓存",
                       'id="thumbs-task"', 'id="thumbs-task-progress"'):
             assert token in html, f"设置页缩略图缓存接线缺失: {token}"
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        for token in ("/api/thumbs/task", "_thumb_task_begin",
-                      "_thumb_roots", "_scan_thumb_root", "skipped_roots",
-                      "scan_complete"):
-            assert token in srv, f"服务端缩略图缓存接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_thumbs_task_ui.cjs"
+        jobs_src = (PROJECT_ROOT / "web" / "media" / "thumbs.py").read_text(encoding="utf-8")
+        for token in ("/api/thumbs/task", "_thumb_task_begin"):
+            assert token in jobs_src, f"缩略图任务接线缺失: {token}"
+        cache_src = (PROJECT_ROOT / "web" / "media" / "thumb_cache.py").read_text(encoding="utf-8")
+        for token in ("_thumb_roots", "_scan_thumb_root", "skipped_roots", "scan_complete"):
+            assert token in cache_src, f"缩略图缓存扫描接线缺失: {token}"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_thumbs_task_ui.cjs"
         nr = _subprocess.run(
             ["node", str(node_test)], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=60)
         assert nr.returncode == 0 and "NODE OK" in (nr.stdout or ""), \
             (nr.returncode, nr.stdout, nr.stderr)
     finally:
-        ws._thumb_warm_state.update(running=False, done=False, abort=False)
-        ws._valid_names_cache.update(ts=0.0, names=None, skipped=[])
+        thumb_tasks._thumb_warm_state.update(running=False, done=False, abort=False)
+        thumb_cache._valid_names_cache.update(ts=0.0, names=None, skipped=[])
         (upaths.user_data, upaths.data_root, upaths.user_config_path,
-         _img_sub, _input_sub, ws.candidates_dir, ws._wallpaper_file,
-         ws._thumb_dir_cache) = orig
+         _img_sub, _input_sub, ws.candidates_dir, ws._wallpaper_file) = orig
         if _img_sub is None:
             ws._config["paths"].pop("img_subdir", None)
         else:
@@ -24336,12 +24576,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
             ws._config["paths"].pop("input_subdir", None)
         else:
             ws._config["paths"]["input_subdir"] = _input_sub
-        with ws._thumb_task_lock:
-            ws._thumb_task.clear()
-            ws._thumb_task.update({"id": "", "kind": "", "state": "idle", "stage": "",
-                                   "done": 0, "total": 0, "message": "",
-                                   "result": None, "error": None,
-                                   "created_at": None, "finished_at": None})
+        _reset_task_idle()
         shutil.rmtree(str(tmp), ignore_errors=True)
 
 
@@ -24363,6 +24598,7 @@ def t198_trash_restore_all_progress() -> None:
 
     import utils.paths as upaths
     import web.server as ws
+    from web.library.trash import library_trash_restore as restore_worker
     from db.store import PixivDatabase, WSt, PSt
     from PIL import Image
 
@@ -24376,13 +24612,13 @@ def t198_trash_restore_all_progress() -> None:
     upaths.data_root = lambda: tmp
     upaths.user_config_path = lambda: tmp / "user.json"
     ws._config.setdefault("paths", {})["img_subdir"] = "img"
-    orig_move = ws._trash_restore_move_file
+    orig_move = restore_worker._move_file
     orig_restore = PixivDatabase.restore_trashed
 
     def _reset_task() -> None:
-        with ws._trash_restore_lock:
-            ws._trash_restore_task.clear()
-            ws._trash_restore_task.update({
+        with restore_worker._trash_restore_lock:
+            restore_worker._trash_restore_task.clear()
+            restore_worker._trash_restore_task.update({
                 "id": "", "kind": "", "batch_key": "", "state": "idle",
                 "stage": "", "done": 0, "total": 0, "candidate_total": 0,
                 "message": "", "result": None, "error": None,
@@ -24478,14 +24714,14 @@ def t198_trash_restore_all_progress() -> None:
                 raise PermissionError("文件被占用")
             return orig_move(f, tr, ir)
 
-        ws._trash_restore_move_file = _fail_move_a
+        restore_worker._move_file = _fail_move_a
         try:
             r = _post(client, "artwork",
                       ids=["981001", "981002", "981003"])
             assert r.status_code == 200, r.get_json()
             task, _seen = _wait(client)
         finally:
-            ws._trash_restore_move_file = orig_move
+            restore_worker._move_file = orig_move
         assert task["state"] == "done", task
         ar = task.get("result") or {}
         assert ar.get("total") == 3 and ar.get("files_total") == 2, ar
@@ -24526,7 +24762,7 @@ def t198_trash_restore_all_progress() -> None:
                 raise PermissionError("文件被占用")
             return orig_move(f, tr, ir)
 
-        ws._trash_restore_move_file = _fail_move_p
+        restore_worker._move_file = _fail_move_p
         try:
             r = _post(client, "page", items=[
                 {"artwork_id": a, "page_num": 0}
@@ -24534,7 +24770,7 @@ def t198_trash_restore_all_progress() -> None:
             assert r.status_code == 200, r.get_json()
             task, _seen = _wait(client)
         finally:
-            ws._trash_restore_move_file = orig_move
+            restore_worker._move_file = orig_move
         assert task["state"] == "done", task
         pr = task.get("result") or {}
         assert pr.get("total") == 3 and pr.get("files_total") == 2, pr
@@ -24572,13 +24808,13 @@ def t198_trash_restore_all_progress() -> None:
                 raise PermissionError("文件被占用")
             return orig_move(f, tr, ir)
 
-        ws._trash_restore_move_file = _slow_fail_second
+        restore_worker._move_file = _slow_fail_second
         try:
             r = _post(client, "artwork", ids=["983001"])
             assert r.status_code == 200, r.get_json()
             task, seen = _wait(client)
         finally:
-            ws._trash_restore_move_file = orig_move
+            restore_worker._move_file = orig_move
         assert task["state"] == "done", task
         mr = task.get("result") or {}
         assert mr.get("total") == 1 and mr.get("files_total") == 2, mr
@@ -24649,13 +24885,13 @@ def t198_trash_restore_all_progress() -> None:
                 raise FileExistsError("目标已存在不同内容, 未覆盖")
             return orig_move(f, tr, ir)
 
-        ws._trash_restore_move_file = _mid_conflict
+        restore_worker._move_file = _mid_conflict
         try:
             r = _post(client, "artwork", ids=["985001"])
             assert r.status_code == 200, r.get_json()
             task, _ = _wait(client)
         finally:
-            ws._trash_restore_move_file = orig_move
+            restore_worker._move_file = orig_move
         assert task["state"] == "done", task
         assert len((task.get("result") or {}).get("move_failed") or []) == 1, task
         with PixivDatabase(str(tmp / "pixiv.db")) as db:
@@ -24731,7 +24967,7 @@ def t198_trash_restore_all_progress() -> None:
             release.wait(10)
             return orig_move(f, tr, ir)
 
-        ws._trash_restore_move_file = _blocking_move
+        restore_worker._move_file = _blocking_move
         try:
             r1 = _post(client, "artwork", ids=["987001"])
             assert r1.status_code == 200, r1.get_json()
@@ -24744,7 +24980,7 @@ def t198_trash_restore_all_progress() -> None:
             release.set()
             task, _ = _wait(client)
         finally:
-            ws._trash_restore_move_file = orig_move
+            restore_worker._move_file = orig_move
             release.set()
         assert (task.get("result") or {}).get("restored") == 1, task
         assert moved_names == ["dup_1.png", "dup_2.png"], moved_names
@@ -25009,20 +25245,32 @@ def t198_trash_restore_all_progress() -> None:
         for token in ('id="trash-restore-task"', 'id="trash-restore-progress"',
                       'id="trash-restore-note"'):
             assert token in html, f"回收站页进度区缺失: {token}"
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-        for token in ("/api/library/trash/restore/task", "_trash_restore_run",
-                      "_trash_restore_plan_one", "_trash_restore_rollback",
-                      "_trash_restore_batch_key", "_trash_restore_drop_duplicate",
+        # 任务启动和查询的路由归图库模块，启动时不登记刷新，等后台任务提交结果。
+        from web.system import dirty
+        task_path = "/api/library/trash/restore/task"
+        routes = [(r.methods - {"OPTIONS", "HEAD"}, r.endpoint, app.view_functions[r.endpoint].__module__)
+                  for r in app.url_map.iter_rules() if r.rule == task_path]
+        assert routes == [
+            ({"GET"}, "api_library_trash_restore_task", "web.library.trash.library_trash"),
+            ({"POST"}, "api_library_trash_restore_task_start", "web.library.trash.library_trash"),
+        ], routes
+        scopes, _ = dirty._scopes_for_request(task_path, "POST", {})
+        assert not scopes, "恢复任务刚启动时不应提前通知刷新"
+        worker_src = (PROJECT_ROOT / "web" / "library" / "trash" / "library_trash_restore.py").read_text(encoding="utf-8")
+        for token in ("def run(", "def _plan_one(", "def _rollback(",
+                      "def batch_key(", "def _drop_duplicate(",
                       "恢复文件缺失", "register_failed"):
-            assert token in srv, f"服务端全部恢复任务接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_trash_restore_progress.cjs"
+            assert token in worker_src, f"服务端全部恢复任务接线缺失: {token}"
+        routes_src = (PROJECT_ROOT / "web" / "library" / "trash" / "library_trash.py").read_text(encoding="utf-8")
+        assert "target=library_trash_restore.run" in routes_src
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_trash_restore_progress.cjs"
         nr = _subprocess.run(
             ["node", str(node_test)], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=60)
         assert nr.returncode == 0 and "NODE OK" in (nr.stdout or ""), \
             (nr.returncode, nr.stdout, nr.stderr)
     finally:
-        ws._trash_restore_move_file = orig_move
+        restore_worker._move_file = orig_move
         PixivDatabase.restore_trashed = orig_restore
         _reset_task()
         (upaths.user_data, upaths.data_root, upaths.user_config_path,
@@ -25302,16 +25550,16 @@ def t199_wall_dupes_progress() -> None:
         # 前端接线 + 真实函数用例
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_duplicates.py").read_text(encoding="utf-8")
         for token in ("wall-dupes-task", "wall-dupes-progress", "wall-dupes-head",
                       "wall-dupes-list", "paintWallDupesTask", "wallDupesResultHead",
                       "wallDupesTaskOptions", "runWithProgress", "resumeOp",
                       "已扫描", "未完成", "扫描失败", "/api/wallpaper/dupes"):
             assert token in js, f"壁纸副本扫描进度接线缺失: {token}"
         assert 'onclick="wallDupesOpen()"' in html, "壁纸管理入口缺「清理副本」"
-        for token in ("_WALL_DUPES", "find_wall_dupes", "核对壁纸夹与图库索引"):
+        for token in ("_WALL_DUPES", "services.find_dupes(", "/api/wallpaper/dupes", "核对壁纸夹与图库索引"):
             assert token in srv, f"服务端副本扫描接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_wall_dupes_progress.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_wall_dupes_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -25356,6 +25604,7 @@ def t200_library_similar_progress() -> None:
     import core.local_search as ls
     import utils.paths as upaths
     import web.server as ws
+    from web.library import library_similar as sim_module
     from db.store import PixivDatabase, WSt, PSt
 
     tmp = Path(tempfile.mkdtemp(prefix="t200sim_"))
@@ -25365,16 +25614,17 @@ def t200_library_similar_progress() -> None:
     orig = (upaths.user_data, upaths.data_root, upaths.user_config_path,
             ws._config["paths"].get("img_subdir"),
             ws._config["paths"].get("feature_db_subdir"),
-            ws._ls_searcher, ws._SIM_TASK["id"], ws._SIM_TASK["status"])
+            sim_module._ls_searcher, sim_module._SIM_TASK["id"],
+            sim_module._SIM_TASK["status"])
     upaths.user_data = lambda rel: tmp / str(rel)
     upaths.data_root = lambda: tmp
     upaths.user_config_path = lambda: tmp / "user.json"
     ws._config["paths"]["img_subdir"] = "img"
     ws._config["paths"]["feature_db_subdir"] = "feature_db"
-    ws._ls_searcher = None
-    with ws._SIM_TASK_LOCK:
-        ws._SIM_TASK.update({"id": "", "status": "idle", "stage": "",
-                             "result": None, "error": ""})
+    sim_module._ls_searcher = None
+    with sim_module._SIM_TASK_LOCK:
+        sim_module._SIM_TASK.update({"id": "", "status": "idle", "stage": "",
+                                     "result": None, "error": ""})
 
     def _mk(rel: str, seed: int) -> str:
         p = img / rel
@@ -25487,7 +25737,7 @@ def t200_library_similar_progress() -> None:
 
     # 后台任务: 延迟真实事件, 观察 checking → extracting → loading → searching
     ws._config["paths"]["feature_db_subdir"] = "feature_api"
-    ws._ls_searcher = None
+    sim_module._ls_searcher = None
     orig_emit = ls.ImageSearcher._emit
 
     def _slow_emit(self, stage, done=0, total=0, outcome="", detail=""):
@@ -25796,7 +26046,7 @@ def t200_library_similar_progress() -> None:
         _update_page(legacy_rel)
         new_l = (img / legacy_rel).read_bytes()
         q_legacy.write_bytes(new_l)
-        ws._ls_searcher = None       # 冷启动: 重新构造检索器
+        sim_module._ls_searcher = None   # 冷启动: 重新构造检索器
         rl1 = _start(client, q_legacy)
         gotl1, statesl = _wait(client, rl1.get_json()["task"]["id"])
         assert gotl1["status"] == "done", gotl1
@@ -25827,7 +26077,7 @@ def t200_library_similar_progress() -> None:
         assert gotb["status"] == "error" and "无法读取目标图片" in gotb["error"], gotb
 
         # 建库失败后释放互斥并能重试
-        ws._ls_searcher = None
+        sim_module._ls_searcher = None
         orig_cls = ls.ImageSearcher
 
         class _BadSearcher:
@@ -25842,21 +26092,21 @@ def t200_library_similar_progress() -> None:
         finally:
             ls.ImageSearcher = orig_cls
         assert gotf["status"] == "error" and "构建特征库失败" in gotf["error"], gotf
-        assert ws._ls_searcher is None
+        assert sim_module._ls_searcher is None
         rr = _start(client, q)
         tidr = rr.get_json()["task"]["id"]
         gotr, _ = _wait(client, tidr)
         assert gotr["status"] == "done" and gotr["result"]["items"], gotr
 
         # 另一入口正持锁准备同一索引: 任务只流动等待, 完成后复用检索器 (不再提取)
-        ready = ws._ls_searcher
-        ws._ls_searcher = None
-        ws._ls_lock.acquire()
+        ready = sim_module._ls_searcher
+        sim_module._ls_searcher = None
+        sim_module._ls_lock.acquire()
 
         def _prepare_index():
             time.sleep(0.6)
-            ws._ls_searcher = ready
-            ws._ls_lock.release()
+            sim_module._ls_searcher = ready
+            sim_module._ls_lock.release()
 
         threading.Thread(target=_prepare_index, daemon=True,
                          name="t200-prepare").start()
@@ -25874,7 +26124,7 @@ def t200_library_similar_progress() -> None:
         # 接线 + 前端真实函数用例
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = _library_source("similar")
         core = (PROJECT_ROOT / "core" / "local_search.py").read_text(encoding="utf-8")
         for token in ("sim-flow", "sim-count", "simFileChosen", "startSimPolling",
                       "loadSimTask", "simResultItemsHtml", "正在检查图库特征",
@@ -25885,10 +26135,11 @@ def t200_library_similar_progress() -> None:
             assert _id in html, f"图库工具栏缺少 {_id}"
         for token in ("_SIM_TASK", "_sim_run", "QueryImageError",
                       "similar/task"):
+            assert (token in srv), f"以图搜图服务端接线缺失: {token}"
             assert token in srv, f"以图搜图服务端接线缺失: {token}"
         for token in ("extract_plan", "load_plan", "search_start"):
             assert token in core, f"以图搜图核心事件缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_sim_progress.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_sim_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -25897,11 +26148,11 @@ def t200_library_similar_progress() -> None:
     finally:
         ls.ImageSearcher._emit = orig_emit
         ws._config["paths"]["feature_db_subdir"] = orig[4] or "feature_db"
-        with ws._SIM_TASK_LOCK:
-            ws._SIM_TASK.update({"id": "", "status": "idle", "stage": "",
-                                 "result": None, "error": ""})
+        with sim_module._SIM_TASK_LOCK:
+            sim_module._SIM_TASK.update({"id": "", "status": "idle", "stage": "",
+                                         "result": None, "error": ""})
         (upaths.user_data, upaths.data_root, upaths.user_config_path,
-         _img_sub, _feat_sub, ws._ls_searcher, _tid0, _st0) = orig
+         _img_sub, _feat_sub, sim_module._ls_searcher, _tid0, _st0) = orig
         if _img_sub is None:
             ws._config["paths"].pop("img_subdir", None)
         else:
@@ -25927,6 +26178,7 @@ def t201_missing_cleanup_progress() -> None:
 
     import utils.paths as upaths
     import web.server as ws
+    from web.library.trash import library_missing as missing_worker
     from db.store import PixivDatabase, PSt, ReconcileReport, WSt
 
     tmp = Path(tempfile.mkdtemp(prefix="t201miss_"))
@@ -25951,8 +26203,8 @@ def t201_missing_cleanup_progress() -> None:
     orig_delete = PixivDatabase.delete_artworks
     upaths.user_data = lambda rel: tmp / str(rel)
     ws._config["paths"]["img_subdir"] = "img"
-    with ws._MISS_TASK_LOCK:
-        ws._MISS_TASK.update({
+    with missing_worker._MISS_TASK_LOCK:
+        missing_worker._MISS_TASK.update({
             "id": "", "status": "idle", "stage": "", "done": 0, "total": 0,
             "cleaned": 0, "skipped": 0, "failed": 0, "recycled": 0,
             "cleaned_ids": [], "skipped_items": [], "failed_items": [],
@@ -26294,7 +26546,8 @@ def t201_missing_cleanup_progress() -> None:
         # ⑬ 静态接线 + 前端真实函数用例
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = _library_source("trash")
+        worker_src = _library_source("missing")
         for token in ("miss-flow", "miss-count", "renderMissTask",
                       "startMissPolling", "loadMissTask", "missResetToPreview",
                       "clean-missing/task", "正在核对缺失作品", "正在复核所选作品",
@@ -26302,12 +26555,12 @@ def t201_missing_cleanup_progress() -> None:
                       "已处理 ", "重新预览", "recycle_failed", "recycle_skipped",
                       "已有清理任务在执行", "已清理 "):
             assert token in js, f"缺失清理进度接线缺失: {token}"
-        for token in ("_MISS_TASK", "_MISS_EXEC_LOCK", "_miss_run",
-                      "clean-missing/task", "skipped_items", "recycle_failed",
-                      "recycle_skipped", "verifying"):
-            assert token in srv, f"缺失清理服务端接线缺失: {token}"
+        for token in ("_MISS_TASK", "_MISS_TASK_LOCK", "_MISS_EXEC_LOCK", "_miss_run", "skipped_items", "recycle_failed", "recycle_skipped", "verifying"):
+            assert token in worker_src, f"缺失清理服务端接线缺失: {token}"
+        assert "clean-missing/task" in srv
+        assert "library_missing.start(" in srv
         assert 'id="lib-sync-btn"' in html, "图库入口缺少同步按钮"
-        node_test = PROJECT_ROOT / "autotest" / "test_missing_cleanup_progress.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_missing_cleanup_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -26315,8 +26568,8 @@ def t201_missing_cleanup_progress() -> None:
             (nr.returncode, nr.stdout, nr.stderr)
     finally:
         try:
-            if ws._MISS_EXEC_LOCK.locked():
-                ws._MISS_EXEC_LOCK.release()
+            if missing_worker._MISS_EXEC_LOCK.locked():
+                missing_worker._MISS_EXEC_LOCK.release()
         except Exception:
             pass
         ws._cached_reconcile = orig_recon
@@ -26327,8 +26580,8 @@ def t201_missing_cleanup_progress() -> None:
         PixivDatabase.delete_artworks = orig_delete
         ws._config["paths"]["img_subdir"] = orig_sub
         upaths.user_data = orig_ud
-        with ws._MISS_TASK_LOCK:
-            ws._MISS_TASK.update({"id": "", "status": "idle", "stage": "",
+        with missing_worker._MISS_TASK_LOCK:
+            missing_worker._MISS_TASK.update({"id": "", "status": "idle", "stage": "",
                                   "result": None, "error": "",
                                   "skipped_items": [], "failed_items": [],
                                   "cleaned_ids": [], "recycle_failed": [],
@@ -26350,7 +26603,9 @@ def t202_temp_clean_progress() -> None:
     import time
 
     import utils.paths as upaths
+    import web.account.auth as auth
     import web.server as ws
+    from web.settings import temp_cleanup
 
     tmp = Path(tempfile.mkdtemp(prefix="t202temp_",
                                 dir=str(upaths.temp_root())))
@@ -26358,14 +26613,14 @@ def t202_temp_clean_progress() -> None:
     outside.mkdir()
     (outside / "keep.txt").write_bytes(b"KEEP")
 
-    orig_root = ws._TEMP_TASK_ROOT
-    orig_hook = ws._TEMP_TASK_HOOK
+    orig_root = temp_cleanup._TEMP_TASK_ROOT
+    orig_hook = temp_cleanup._TEMP_TASK_HOOK
     orig_snapshot = ws._paths_snapshot
     orig_list = upaths.list_temp_entries
     orig_probe = upaths._lstat_probe
     orig_browser_root = upaths.browser_temp_root
     orig_search = ws._search_client
-    orig_manual = ws._manual_driver
+    orig_manual = auth._manual_driver
     cart_was_set = ws._cart_busy.is_set()
 
     ws._paths_snapshot = lambda: {
@@ -26376,16 +26631,16 @@ def t202_temp_clean_progress() -> None:
     gates: "list[threading.Event]" = []
 
     def reset_state() -> None:
-        ws._TEMP_TASK_HOOK = None
-        with ws._TEMP_TASK_LOCK:
-            ws._TEMP_TASK.update({
+        temp_cleanup._TEMP_TASK_HOOK = None
+        with temp_cleanup._TEMP_TASK_LOCK:
+            temp_cleanup._TEMP_TASK.update({
                 "id": "", "status": "idle", "stage": "", "done": 0,
                 "total": 0, "current": "", "cleaned": 0, "skipped": 0,
                 "failed": 0, "freed_bytes": 0, "freed_mb": 0.0,
                 "skipped_items": [], "failed_items": [], "errors": [],
                 "empty": False, "error": "", "root": "", "created_at": 0.0,
                 "finished_at": 0.0, "result": None})
-            ws._TEMP_TASK_EVENTS.clear()
+            temp_cleanup._TEMP_TASK_EVENTS.clear()
 
     client = ws.create_app().test_client()
 
@@ -26408,7 +26663,7 @@ def t202_temp_clean_progress() -> None:
         raise AssertionError(f"临时目录清理任务超时: {got}")
 
     def start(root: Path):
-        ws._TEMP_TASK_ROOT = root
+        temp_cleanup._TEMP_TASK_ROOT = root
         return client.post("/api/paths/temp/clean/task")
 
     def run(root: Path):
@@ -26461,7 +26716,7 @@ def t202_temp_clean_progress() -> None:
                     item_ready.set()
                     item_gate.wait(10)
 
-        ws._TEMP_TASK_HOOK = hook
+        temp_cleanup._TEMP_TASK_HOOK = hook
         r = start(root1)
         assert r.status_code == 200, r.data
         started = r.get_json()["task"]
@@ -26572,10 +26827,10 @@ def t202_temp_clean_progress() -> None:
         (root6 / "browser" / "profile").mkdir(parents=True)
         (root6 / "browser" / "profile" / "x.bin").write_bytes(b"B")
         upaths.browser_temp_root = lambda: root6 / "browser"
-        saved_manual = ws._manual_driver
+        saved_manual = auth._manual_driver
         saved_rev_running = ws._REVERSE_PROGRESS.get("running")
         saved_src_running = ws._SRC_SEARCH.get("running")
-        ws._manual_driver = None
+        auth._manual_driver = None
         ws._REVERSE_PROGRESS["running"] = False
         ws._SRC_SEARCH["running"] = False
         ws._search_client = object()
@@ -26590,7 +26845,7 @@ def t202_temp_clean_progress() -> None:
             assert not (root6 / "browser").exists()
         finally:
             ws._search_client = orig_search
-            ws._manual_driver = saved_manual
+            auth._manual_driver = saved_manual
             ws._REVERSE_PROGRESS["running"] = saved_rev_running
             ws._SRC_SEARCH["running"] = saved_src_running
         upaths.browser_temp_root = orig_browser_root
@@ -26609,7 +26864,7 @@ def t202_temp_clean_progress() -> None:
                 item_started.set()
                 gate7.wait(10)
 
-        ws._TEMP_TASK_HOOK = hook7
+        temp_cleanup._TEMP_TASK_HOOK = hook7
         r7 = start(root7)
         tid7 = r7.get_json()["task"]["id"]
         assert item_started.wait(5), "第一项钩子未执行"
@@ -26628,7 +26883,7 @@ def t202_temp_clean_progress() -> None:
         root8 = tmp / "case8"
         root8.mkdir()
         (root8 / "file.bin").write_bytes(b"FILE12345678")
-        ws._TEMP_TASK_ROOT = root8
+        temp_cleanup._TEMP_TASK_ROOT = root8
         r8 = client.post("/api/paths/temp/clean")
         assert r8.status_code == 200, r8.data
         j8 = r8.get_json()
@@ -26650,7 +26905,7 @@ def t202_temp_clean_progress() -> None:
                 started9.set()
                 gate9.wait(10)
 
-        ws._TEMP_TASK_HOOK = hook9
+        temp_cleanup._TEMP_TASK_HOOK = hook9
         r9 = start(root9)
         tid9 = r9.get_json()["task"]["id"]
         assert started9.wait(5), "旧接口等待用例的钩子未执行"
@@ -26698,7 +26953,7 @@ def t202_temp_clean_progress() -> None:
             if phase == "item" and info.get("name") == "downloads":
                 ws._cart_busy.set()
 
-        ws._TEMP_TASK_HOOK = hook11
+        temp_cleanup._TEMP_TASK_HOOK = hook11
         ws._cart_busy.clear()
         try:
             _, done11, _ = run(root11)
@@ -26709,7 +26964,7 @@ def t202_temp_clean_progress() -> None:
             assert "下载任务" in done11["result"]["skipped_items"][0]["reason"], done11
         finally:
             ws._cart_busy.clear()
-        ws._TEMP_TASK_HOOK = None
+        temp_cleanup._TEMP_TASK_HOOK = None
         _, done11b, _ = run(root11)
         assert done11b["result"]["cleaned"] == 1, done11b
         assert not (root11 / "downloads").exists()
@@ -26778,7 +27033,7 @@ def t202_temp_clean_progress() -> None:
             if phase == "item" and info.get("name") == "gone.bin":
                 gone.unlink()
 
-        ws._TEMP_TASK_HOOK = hook14
+        temp_cleanup._TEMP_TASK_HOOK = hook14
         _, done14, _ = run(root14)
         assert done14["result"]["total"] == 1, done14
         assert done14["result"]["cleaned"] == 0, done14
@@ -26797,7 +27052,7 @@ def t202_temp_clean_progress() -> None:
             if phase == "item" and info.get("name") == "gone_dir":
                 shutil.rmtree(str(root15 / "gone_dir"), ignore_errors=True)
 
-        ws._TEMP_TASK_HOOK = hook15
+        temp_cleanup._TEMP_TASK_HOOK = hook15
         _, done15, _ = run(root15)
         assert done15["result"]["total"] == 1, done15
         assert done15["result"]["cleaned"] == 0, done15
@@ -26809,6 +27064,7 @@ def t202_temp_clean_progress() -> None:
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        cleanup_src = (PROJECT_ROOT / "web" / "settings" / "temp_cleanup.py").read_text(encoding="utf-8")
         for token in ("path-temp-task", "temp-clean-flow", "temp-clean-count",
                       "cleanTempDir", "loadTempCleanTask", "startTempCleanPolling",
                       "正在核对临时目录", "已处理 ", "跳过 ", "释放 ",
@@ -26820,8 +27076,9 @@ def t202_temp_clean_progress() -> None:
         for token in ("_TEMP_TASK", "_TEMP_EXEC_LOCK", "_temp_run",
                       "_temp_active_reasons", "temp/clean/task",
                       "skipped_items", "freed_bytes", "already"):
-            assert token in srv, f"临时目录清理服务端接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_temp_clean_progress.cjs"
+            assert token in cleanup_src, f"临时目录清理模块接线缺失: {token}"
+        assert "_temp_active_reasons" in srv, "server.py 需为其他业务提供临时目录占用判定"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_temp_clean_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -26834,30 +27091,30 @@ def t202_temp_clean_progress() -> None:
             except Exception:
                 pass
         time.sleep(0.1)
-        ws._TEMP_TASK_HOOK = orig_hook
-        ws._TEMP_TASK_ROOT = orig_root
+        temp_cleanup._TEMP_TASK_HOOK = orig_hook
+        temp_cleanup._TEMP_TASK_ROOT = orig_root
         ws._paths_snapshot = orig_snapshot
         upaths.list_temp_entries = orig_list
         upaths._lstat_probe = orig_probe
         upaths.browser_temp_root = orig_browser_root
         ws._search_client = orig_search
-        ws._manual_driver = orig_manual
+        auth._manual_driver = orig_manual
         if not cart_was_set:
             ws._cart_busy.clear()
         try:
-            if ws._TEMP_EXEC_LOCK.locked():
-                ws._TEMP_EXEC_LOCK.release()
+            if temp_cleanup._TEMP_EXEC_LOCK.locked():
+                temp_cleanup._TEMP_EXEC_LOCK.release()
         except Exception:
             pass
-        with ws._TEMP_TASK_LOCK:
-            ws._TEMP_TASK.update({
+        with temp_cleanup._TEMP_TASK_LOCK:
+            temp_cleanup._TEMP_TASK.update({
                 "id": "", "status": "idle", "stage": "", "done": 0,
                 "total": 0, "current": "", "cleaned": 0, "skipped": 0,
                 "failed": 0, "freed_bytes": 0, "freed_mb": 0.0,
                 "skipped_items": [], "failed_items": [], "errors": [],
                 "empty": False, "error": "", "root": "", "created_at": 0.0,
                 "finished_at": 0.0, "result": None})
-            ws._TEMP_TASK_EVENTS.clear()
+            temp_cleanup._TEMP_TASK_EVENTS.clear()
         shutil.rmtree(str(tmp), ignore_errors=True)
 
 
@@ -26890,9 +27147,10 @@ def t203_library_edit_actual_changes() -> None:
     orig_gather = ws._gather_works_into_author_folder
     orig_folder = ws._sync_author_folder
     orig_fill = ws._fill_author_name_by_id
-    with ws._dirty_lock:
-        dirty0 = {"rev": ws._dirty_state["rev"],
-                  "scopes": copy.deepcopy(ws._dirty_state["scopes"])}
+    from web.system import dirty
+    with dirty._dirty_lock:
+        dirty0 = {"rev": dirty._dirty_state["rev"],
+                  "scopes": copy.deepcopy(dirty._dirty_state["scopes"])}
     counts = {"tags": 0, "authors": 0, "merges": 0,
               "gather": 0, "folder": 0, "fill": 0}
 
@@ -26928,8 +27186,8 @@ def t203_library_edit_actual_changes() -> None:
             counts[k] = 0
 
     def dirty_rev() -> int:
-        with ws._dirty_lock:
-            return int(ws._dirty_state["rev"])
+        with dirty._dirty_lock:
+            return int(dirty._dirty_state["rev"])
 
     def get_meta():
         with PixivDatabase(str(db_path)) as db:
@@ -27159,7 +27417,8 @@ def t203_library_edit_actual_changes() -> None:
 
         # ⑪ 静态接线 + Node 前端真实函数用例
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = _library_source("server", "edit", "edit_fields")
+        _edit_fields_src = _library_source("edit_fields")
         for token in ("_libEditInit", "collectLibEditChanges", "libEditTagsNow",
                       "libEditAuthorChanged", "没有改动", "hasChanges",
                       "r.unchanged"):
@@ -27167,7 +27426,9 @@ def t203_library_edit_actual_changes() -> None:
         for token in ("_EDIT_FIELD_LABELS", "_edit_norm_tags", "unchanged",
                       "实际改动", "changed_fields", "merge_author"):
             assert token in srv, f"编辑作品差量服务端接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_library_edit_changes.cjs"
+        for token in ("_EDIT_FIELD_LABELS", "def edit_norm_tags("):
+            assert token in _edit_fields_src, f"编辑作品差量字段模块接线缺失: {token}"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_library_edit_changes.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -27181,9 +27442,9 @@ def t203_library_edit_actual_changes() -> None:
         ws._gather_works_into_author_folder = orig_gather
         ws._sync_author_folder = orig_folder
         ws._fill_author_name_by_id = orig_fill
-        with ws._dirty_lock:
-            ws._dirty_state["rev"] = dirty0["rev"]
-            ws._dirty_state["scopes"] = dirty0["scopes"]
+        with dirty._dirty_lock:
+            dirty._dirty_state["rev"] = dirty0["rev"]
+            dirty._dirty_state["scopes"] = dirty0["scopes"]
         upaths.user_data = orig_ud
         upaths.data_root = orig_dr
         shutil.rmtree(str(tmp), ignore_errors=True)
@@ -27336,7 +27597,7 @@ def t204_reverse_upload_progress() -> None:
 
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = (PROJECT_ROOT / "web" / "search" / "reverse_search.py").read_text(encoding="utf-8")
         for token in ("reverse-upload-task", "reverse-upload-progress",
                       "rev-up-flow", "rev-up-count", "正在写入收件箱",
                       "已上传 ", "正在添加…", "revUploadRepaint",
@@ -27348,7 +27609,7 @@ def t204_reverse_upload_progress() -> None:
             assert token in html, f"反搜添加上传进度容器缺失: {token}"
         for token in ("rejected_details", "格式不支持", "写入失败"):
             assert token in srv, f"反搜添加上传服务端接线缺失: {token}"
-        node_test = PROJECT_ROOT / "autotest" / "test_reverse_upload_progress.cjs"
+        node_test = PROJECT_ROOT / "autotest" / "ui" / "test_reverse_upload_progress.cjs"
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=60)
@@ -27377,6 +27638,7 @@ def t205_reverse_adopt_progress() -> None:
     import utils.paths as upaths
     import web.server as ws
     from db.store import PixivDatabase
+    from web.search import reverse_adopt
 
     tmp = Path(tempfile.mkdtemp(prefix="t205adopt_"))
     inp = tmp / "input"
@@ -27384,11 +27646,11 @@ def t205_reverse_adopt_progress() -> None:
     (inp / "not_found").mkdir(parents=True, exist_ok=True)
     (img / "#其他来源#").mkdir(parents=True, exist_ok=True)
     orig_ud, orig_dr = upaths.user_data, upaths.data_root
-    orig_hook = ws._ADOPT_TASK_HOOK
+    orig_hook = reverse_adopt._ADOPT_TASK_HOOK
     orig_auto = None
     orig_apply = None
     orig_register = None
-    orig_unlink_identity = ws._adopt_unlink_identity
+    orig_unlink_identity = reverse_adopt._adopt_unlink_identity
 
     def _fake_user_data(rel):
         p = tmp / str(rel)
@@ -27460,11 +27722,11 @@ def t205_reverse_adopt_progress() -> None:
                 return ("kept", "模拟源文件被占用")
             return orig_unlink_identity(path, expected)
 
-        ws._adopt_unlink_identity = _block_keep
+        reverse_adopt._adopt_unlink_identity = _block_keep
         try:
             task = _run(["keep.png"])
         finally:
-            ws._adopt_unlink_identity = orig_unlink_identity
+            reverse_adopt._adopt_unlink_identity = orig_unlink_identity
         res = task["result"]
         assert len(res["imported"]) == 1, res
         assert res["source_kept"] == 1 and "keep.png" in res["kept_rels"], res
@@ -27492,11 +27754,11 @@ def t205_reverse_adopt_progress() -> None:
             if phase == "scan":
                 _write_png(inp / "swap.png", (200, 100, 50), (9, 9))
 
-        ws._ADOPT_TASK_HOOK = _swap_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _swap_hook
         try:
             task = _run(["swap.png"])
         finally:
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
         res = task["result"]
         assert len(res["skipped"]) == 1 and "替换" in res["skipped"][0]["reason"], res
         assert (inp / "swap.png").is_file(), "替换后的文件必须保留"
@@ -27526,11 +27788,11 @@ def t205_reverse_adopt_progress() -> None:
                     fh.write(same_new)
                 os.utime(same_path, ns=(same_st.st_atime_ns, same_st.st_mtime_ns))
 
-        ws._ADOPT_TASK_HOOK = _swap_same_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _swap_same_hook
         try:
             task = _run(["swap_same.png"])
         finally:
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
         now_st = same_path.stat()
         assert now_st.st_size == same_st.st_size, (now_st.st_size, same_st.st_size)
         assert now_st.st_mtime_ns == same_st.st_mtime_ns, (
@@ -27582,11 +27844,11 @@ def t205_reverse_adopt_progress() -> None:
                 os.utime(inp / "precopy.png",
                          ns=(pre_st.st_atime_ns, pre_st.st_mtime_ns))
 
-        ws._ADOPT_TASK_HOOK = _precopy_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _precopy_hook
         try:
             task = _run(["precopy.png"])
         finally:
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
         res = task["result"]
         assert not res["imported"], res
         assert len(res["skipped"]) == 1, res
@@ -27606,11 +27868,11 @@ def t205_reverse_adopt_progress() -> None:
                 with open(info["work"], "ab") as fh:
                     fh.write(b"X")
 
-        ws._ADOPT_TASK_HOOK = _postcopy_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _postcopy_hook
         try:
             task = _run(["copy_race.png"])
         finally:
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
         res = task["result"]
         assert not res["imported"], res
         assert len(res["skipped"]) == 1 and "复制期间" in res["skipped"][0]["reason"], res
@@ -27638,11 +27900,11 @@ def t205_reverse_adopt_progress() -> None:
                          ns=(nt_st.st_atime_ns, nt_st.st_mtime_ns))
 
         ws.file_change_token = lambda _p: ""       # 模拟令牌不可用
-        ws._ADOPT_TASK_HOOK = _preunlink_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _preunlink_hook
         try:
             task = _run(["no_token.png"])
         finally:
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
             ws.file_change_token = saved_token_fn
         res = task["result"]
         assert len(res["imported"]) == 1, res
@@ -27758,7 +28020,7 @@ def t205_reverse_adopt_progress() -> None:
                 entered.set()
                 gate.wait(10)
 
-        ws._ADOPT_TASK_HOOK = _slow_hook
+        reverse_adopt._ADOPT_TASK_HOOK = _slow_hook
         try:
             task = _start(["slow1.png"])
             assert entered.wait(5), "任务未进入处理阶段"
@@ -27774,7 +28036,7 @@ def t205_reverse_adopt_progress() -> None:
             assert done["status"] == "done" and len(done["result"]["imported"]) == 1, done
         finally:
             gate.set()
-            ws._ADOPT_TASK_HOOK = orig_hook
+            reverse_adopt._ADOPT_TASK_HOOK = orig_hook
 
         # ⑨ 旧接口字段兼容 + 只按实际移走结果回报
         _write_png(inp / "legacy.png", (9, 9, 9))
@@ -27788,7 +28050,7 @@ def t205_reverse_adopt_progress() -> None:
         # ⑩ 前端/服务端接线 + 共用入口 Node 用例
         js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+        srv = (PROJECT_ROOT / "web" / "search" / "reverse_adopt.py").read_text(encoding="utf-8")
         for token in ("reverse-adopt-task", "reverse-adopt-progress",
                       "rev-adopt-flow", "rev-adopt-count", "正在核对所选图片",
                       "已处理 ", "revAdoptRepaint", "revAdoptTaskOptions",
@@ -27804,14 +28066,14 @@ def t205_reverse_adopt_progress() -> None:
             assert token in srv, f"入库任务服务端接线缺失: {token}"
         for node_name in ("test_operation_progress_entry.cjs",
                           "test_reverse_adopt_progress.cjs"):
-            node_test = PROJECT_ROOT / "autotest" / node_name
+            node_test = PROJECT_ROOT / "autotest" / "ui" / node_name
             nr = subprocess.run(["node", str(node_test)], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace",
                                 timeout=60)
             assert nr.returncode == 0 and "NODE OK" in (nr.stdout or ""), \
                 (node_name, nr.returncode, nr.stdout, nr.stderr)
     finally:
-        ws._adopt_unlink_identity = orig_unlink_identity
+        reverse_adopt._adopt_unlink_identity = orig_unlink_identity
         if orig_auto is not None:
             try:
                 from utils import config as _uc
@@ -27826,7 +28088,7 @@ def t205_reverse_adopt_progress() -> None:
                 pass
         if orig_register is not None:
             PixivDatabase.register_foreign_file = orig_register
-        ws._ADOPT_TASK_HOOK = orig_hook
+        reverse_adopt._ADOPT_TASK_HOOK = orig_hook
         upaths.user_data = orig_ud
         upaths.data_root = orig_dr
         shutil.rmtree(tmp, ignore_errors=True)
@@ -28079,7 +28341,10 @@ def t206_operation_progress_missing_entries() -> None:
         import tempfile
 
         import web.server as ws
-        api = ws._adopt_win_api()
+        from web.search import reverse_adopt
+        from utils.file_identity import win_api
+
+        api = win_api()
         tmpd = Path(tempfile.mkdtemp(prefix="t206adopt_"))
         try:
             p = tmpd / "same.png"
@@ -28095,7 +28360,7 @@ def t206_operation_progress_missing_entries() -> None:
                 None, api["OPEN_EXISTING"], api["FILE_ATTRIBUTE_NORMAL"], None)
             assert h and h != api["INVALID_HANDLE_VALUE"], "无法打开测试写入句柄"
             try:
-                res = ws._adopt_unlink_identity(str(p), ident)
+                res = reverse_adopt._adopt_unlink_identity(str(p), ident)
                 assert res[0] == "kept", res
                 assert p.is_file() and p.read_bytes() == b"ORIGINAL-CONTENT", \
                     "已有写入句柄时不得删除/改写源文件"
@@ -28118,7 +28383,7 @@ def t206_operation_progress_missing_entries() -> None:
 
             api["SetFileInformationByHandle"] = _set_wrapped
             try:
-                res = ws._adopt_unlink_identity(str(p), ident)
+                res = reverse_adopt._adopt_unlink_identity(str(p), ident)
             finally:
                 api["SetFileInformationByHandle"] = orig_set
             assert tries and (not tries[0] or tries[0] == api["INVALID_HANDLE_VALUE"]), \
@@ -28145,7 +28410,7 @@ def t206_operation_progress_missing_entries() -> None:
                       "test_reverse_adopt_progress.cjs",
                       "test_source_search_progress.cjs",
                       "test_cart_ugoira_progress.cjs"):
-        node_test = PROJECT_ROOT / "autotest" / node_name
+        node_test = PROJECT_ROOT / "autotest" / "ui" / node_name
         nr = subprocess.run(["node", str(node_test)], capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
                             timeout=90)
@@ -28213,7 +28478,7 @@ def t139_wallpaper_image_duplicates() -> None:
     """把独立的图片级判重回归纳入日常全量检查，避免只测到作品级正例。"""
     import io
     import unittest
-    from autotest.test_wallpaper_duplicates import WallpaperDuplicateTests
+    from autotest.wallpaper.test_wallpaper_duplicates import WallpaperDuplicateTests
     stream = io.StringIO()
     result = unittest.TextTestRunner(stream=stream).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(WallpaperDuplicateTests))
@@ -28223,7 +28488,7 @@ def t139_wallpaper_image_duplicates() -> None:
 def t140_wallpaper_existing() -> None:
     import io
     import unittest
-    from autotest.test_wallpaper_existing import ExistingWallpaperTests
+    from autotest.wallpaper.test_wallpaper_existing import ExistingWallpaperTests
     stream = io.StringIO()
     result = unittest.TextTestRunner(stream=stream).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(ExistingWallpaperTests))
@@ -28233,17 +28498,24 @@ def t140_wallpaper_existing() -> None:
 def t141_wallpaper_admin() -> None:
     import io
     import unittest
-    from autotest.test_wallpaper_admin import WallpaperAdminTests
+    from autotest.wallpaper.test_wallpaper_admin import WallpaperAdminTests
+    # 同一组 runner 里并入回收索引清理用例 (test_recycle_index.RecycleIndexTest) 与
+    # 壁纸库存储用例 (test_wallpaper_store.WallpaperStoreTests)，用 loadTestsFromNames
+    # 一次加载，避免重复运行；失败仍由 wasSuccessful 断言暴露。
     stream = io.StringIO()
     result = unittest.TextTestRunner(stream=stream).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(WallpaperAdminTests))
+        unittest.defaultTestLoader.loadTestsFromNames([
+            "autotest.wallpaper.test_wallpaper_admin.WallpaperAdminTests",
+            "autotest.wallpaper.test_recycle_index.RecycleIndexTest",
+            "autotest.wallpaper.test_wallpaper_store.WallpaperStoreTests",
+        ]))
     assert result.wasSuccessful(), stream.getvalue()
 
 
 def t142_gallery_controls() -> None:
     import io
     import unittest
-    from autotest.test_gallery_controls import GalleryControlsTests
+    from autotest.library.test_gallery_controls import GalleryControlsTests
     stream = io.StringIO()
     result = unittest.TextTestRunner(stream=stream).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(GalleryControlsTests))
@@ -28263,7 +28535,7 @@ def t209_wallpaper_library_entries() -> None:
     from db.store import PixivDatabase, WSt, PSt
     from core.wallpaper_index import upsert_wall_file
 
-    with tempfile.TemporaryDirectory(prefix="t209entries_") as td:
+    with _SmokeTempDir(prefix="t209entries_") as td:
         tmp = Path(td)
         img = tmp / "img"
         wall = tmp / "wall"
@@ -28373,12 +28645,12 @@ def t209_wallpaper_library_entries() -> None:
             ws.candidates_dir, ws._wallpaper_file = orig_cd, orig_cf
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "20261204af" in html
+    assert _EXPECTED_FRONTEND_VERSION in html
     appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "let WF_SCOPE = 'library'" in appjs, "壁纸库应默认浏览壁纸库"
     walljs = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
     assert "/api/wallpaper/files?compact=1" in walljs, "壁纸页应显式请求精简响应"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
     for token in ("backfill_library_wallpaper_entries", "list_library_wallpaper_entries",
                   "library_entries", "entry_id", "source_status"):
         assert token in srv, f"缺少壁纸库统一条目接线 {token}"
@@ -28386,12 +28658,17 @@ def t209_wallpaper_library_entries() -> None:
     for token in ("wallpaper_library_entries", "resolve_library_entry_source",
                   "ensure_library_wallpaper_entry"):
         assert token in store, f"缺少虚拟条目存储 {token}"
+    # 调用面已搬到 web/wallpaper/wallpaper_services.py (register_library_entry_for)
+    _wsvc = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_services.py").read_text(
+        encoding="utf-8")
+    assert "ensure_library_wallpaper_entry" in _wsvc, \
+        "缺少虚拟条目存储 ensure_library_wallpaper_entry 调用接线"
 
 
 def t143_management_drawer() -> None:
     import io
     import unittest
-    from autotest.test_management_toolbar import ManagementToolbarTests
+    from autotest.system.test_management_toolbar import ManagementToolbarTests
     stream = io.StringIO()
     result = unittest.TextTestRunner(stream=stream).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(ManagementToolbarTests))
@@ -28413,15 +28690,23 @@ def t210_tag_category_apply() -> None:
                   "tagws-apply-run", "全选可移动", "确认移动"):
         assert token in appjs, f"缺少标签类别应用前端接线 {token}"
     server = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    for token in ("_tag_category_preview", "_tag_category_apply",
-                  "relink_artwork_move",
-                  "_tag_apply_current_wallpaper_key", "_tag_apply_registrations",
-                  "_tag_apply_rules_match", "_tag_apply_reparse_between",
-                  "_tag_apply_target_ok", "_tag_partition_dirs", "_is_tag_bound_dir",
-                  "tag_category_apply_unrecovered",
+    # server.py 只组装模块，按实际归属检查接口与目录操作。
+    assert "_is_tag_bound_dir" in (PROJECT_ROOT / "web" / "library" / "maintenance" / "library_tidy_plans.py").read_text(encoding="utf-8"), \
+        "缺少标签类别应用后端接线 _is_tag_bound_dir"
+    for token in ("tags.register(", "tag_apply.register("):
+        assert token in server, f"缺少标签类别应用后端接线 {token}"
+    tag_apply = (PROJECT_ROOT / "web" / "library" / "tag_apply.py").read_text(encoding="utf-8")
+    for token in ("relink_artwork_move", "def preview(", "def apply_category(",
+                  "_tag_apply_registrations", "_tag_apply_rules_match",
+                  "_tag_apply_target_ok", "tag_category_apply_unrecovered",
                   "/api/tags/categories/<cid>/apply/preview",
                   "/api/tags/categories/<cid>/apply/job"):
-        assert token in server, f"缺少标签类别应用后端接线 {token}"
+        assert token in tag_apply, f"缺少标签类别应用逻辑 {token}"
+    tags_src = (PROJECT_ROOT / "web" / "library" / "tags.py").read_text(encoding="utf-8")
+    assert "def partition_dirs(" in tags_src, "缺少标签类别应用逻辑 def partition_dirs("
+    moves = (PROJECT_ROOT / "web" / "library" / "maintenance" / "library_moves.py").read_text(encoding="utf-8")
+    for token in ("def current_wallpaper_key(", "def reparse_between("):
+        assert token in moves, f"缺少标签类别应用搬运逻辑 {token}"
     store = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
     for token in ("def artwork_section_dirs", "def relink_wallpaper_paths",
                   "def relink_artwork_move", "_rel_path_key"):
@@ -28429,7 +28714,7 @@ def t210_tag_category_apply() -> None:
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in (".tagws-apply-row", ".tagws-apply-badge", ".tagws-apply-actions"):
         assert token in css, f"缺少标签类别应用样式 {token}"
-    script = PROJECT_ROOT / "autotest" / "check_tag_category_apply_folders.py"
+    script = PROJECT_ROOT / "autotest" / "checks" / "check_tag_category_apply_folders.py"
     assert script.is_file(), f"缺少标签类别应用验收脚本: {script}"
     scratch = tempfile.gettempdir()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)
@@ -28454,7 +28739,7 @@ def t211_wallpaper_owner_links() -> None:
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     for token in ('id="wf-artwork-tag-filter"', 'id="wf-artwork-tag-field"',
                   'id="wf-group-filtered"', 'id="wf-group-filtered-count"',
-                  "20261204af"):
+                  _EXPECTED_FRONTEND_VERSION):
         assert token in html, f"缺少壁纸归属筛选结构 {token}"
     js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
         encoding="utf-8")
@@ -28464,13 +28749,18 @@ def t211_wallpaper_owner_links() -> None:
                   "wallSyncArtworkTagOptions", "wallEntryHasArtworkTag",
                   "artworkTagLost"):
         assert token in js, f"缺少壁纸归属联动前端接线 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    for token in ("_wall_artwork_meta", "owner_author_id", '"artwork_tags"',
-                  "a.trashed_at IS NULL", "for i in range(0, len(ids), 400)"):
+    srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_matches.py").read_text(encoding="utf-8")
+    for token in ("def artwork_meta(", "a.trashed_at IS NULL",
+                  "for i in range(0, len(ids), 400)"):
         assert token in srv, f"缺少壁纸归属联表 {token}"
+    # 归属字段已搬到 web/wallpaper/wallpaper_files.py (_wall_library_items 里组装条目)
+    _wfiles = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(
+        encoding="utf-8")
+    for token in ("owner_author_id", '"artwork_tags"'):
+        assert token in _wfiles, f"缺少壁纸归属联表 {token}"
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     assert ".wf-field-artwork-tag" in css, "缺少作品标签筛选样式"
-    script = PROJECT_ROOT / "autotest" / "check_wallpaper_owner_links.py"
+    script = PROJECT_ROOT / "autotest" / "checks" / "check_wallpaper_owner_links.py"
     assert script.is_file(), f"缺少壁纸归属验收脚本: {script}"
     scratch = tempfile.gettempdir()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)
@@ -28515,7 +28805,7 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """
-    with tempfile.TemporaryDirectory(prefix="t211js_") as jd:
+    with _SmokeTempDir(prefix="t211js_") as jd:
         js_path = Path(jd) / "check.js"
         js_path.write_text(node_src, encoding="utf-8")
         r = _subprocess.run(["node", str(js_path)], capture_output=True,
@@ -28547,13 +28837,18 @@ def t212_safemode_wallpaper_guard() -> None:
                   "function wallGuardRating", "safeThumb(f.thumb, { is_r18: r18 })"):
         assert token in app_js, f"缺少安全模式前端接线 {token}"
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
-    for token in ("md5_rating_map", "combine_ratings", "source_artwork_id"):
+    for token in ("md5_rating_map", "combine_ratings", "media.safe_media_response"):
         assert token in srv, f"缺少安全模式后端接线 {token}"
+    ms = (PROJECT_ROOT / "web" / "media" / "media_safety.py").read_text(encoding="utf-8")
+    for token in ("md5_rating_map", "combine_ratings", "page_rows_by_rel",
+                  "_library_media_rating", "len(usable) > 1",
+                  "combine_ratings(ratings)", "source_artwork_id"):
+        assert token in ms, f"缺少安全模式分级接线 media_safety {token}"
     trace = (PROJECT_ROOT / "core" / "wallpaper_trace.py").read_text(encoding="utf-8")
     for token in ("def combine_ratings", "def md5_rating_map",
                   "def page_rows_by_rel", "info[\"is_r18\"] = combine_ratings"):
         assert token in trace, f"缺少安全模式分级聚合 {token}"
-    script = PROJECT_ROOT / "autotest" / "check_safemode_wallpaper.py"
+    script = PROJECT_ROOT / "autotest" / "checks" / "check_safemode_wallpaper.py"
     assert script.is_file(), f"缺少壁纸安全模式验收脚本: {script}"
     scratch = tempfile.gettempdir()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)
@@ -28615,14 +28910,14 @@ def t214_author_management() -> None:
                   "先选左侧图片，再选右侧作品。选中多张时，按顺序加入该作品的连续页。",
                   "重新加载作品", "清除选择"):
         assert token in js, f"缺少作者管理接线/文案 {token}"
-    srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
+    srv = _library_source("author_actions")
     for token in ("author_follow_state", "api_authors_follow_state",
                   "author-follow-targets", "author-delete", "author-add",
                   "author_ids"):
         assert token in srv, f"缺少作者管理后端接线 {token}"
     store = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
     assert "author_ids" in store, "图库并集作者筛选未接入 store"
-    script = PROJECT_ROOT / "autotest" / "check_author_follow_and_ops.py"
+    script = PROJECT_ROOT / "autotest" / "checks" / "check_author_follow_and_ops.py"
     assert script.is_file(), f"缺少作者管理验收脚本: {script}"
     scratch = tempfile.gettempdir()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", TMP=scratch, TEMP=scratch)

@@ -33,6 +33,7 @@ web/static/to-top_src.png
 .trae/
 autotest/SMOKE_REPORT.md
 autotest/archive/
+# 本机调试历史位于 docs/archive/，也兼容根目录旧副本。
 DEBUG_HISTORY.md
 
 # 敏感文件(登录凭据,严禁入库)

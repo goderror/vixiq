@@ -44,6 +44,7 @@ from utils.config import load_config
 from utils.reporter import PrintReporter, Reporter
 
 from .migrator import MigrationManager
+from db.wallpaper_store import WallpaperStoreMixin
 
 
 # =============================================================
@@ -772,7 +773,7 @@ def pixiv_natural_key(name: str) -> "tuple[str, int] | None":
     return None
 
 
-class PixivDatabase:
+class PixivDatabase(WallpaperStoreMixin):
     # -------- 生命周期 --------
     def __init__(self, db_path: "Path | str | None" = None, reporter: "Reporter | None" = None):
         if db_path is None:
@@ -1292,7 +1293,13 @@ class PixivDatabase:
             for aid in failed:
                 self.reporter.warn(f"  {aid}")
 
-    def get_page_info(self, aid, page):
+    def get_page_info(self, aid, page, *, strict=False):
+        """读取页信息。
+
+        strict=False（默认）：sqlite3.Error 时记录 reporter 错误并返回 None；
+        strict=True：不经过 reporter，直接以原始异常 raise 抛出，避免二次异常污染。
+        无记录（fetchone 为 None）一律返回 None。
+        """
         Info = namedtuple('ArtworkInfo', ['status', 'local_path',
                                            'md5', 'width', 'height', 'file_size_bytes'])
         try:
@@ -1304,6 +1311,8 @@ class PixivDatabase:
             row = self.cursor.fetchone()
             return Info(*row) if row else None
         except sqlite3.Error as e:
+            if strict:
+                raise
             self.reporter.error(f"DB error: {e}\n{traceback.format_exc()}")
             return None
 
@@ -4544,6 +4553,119 @@ class PixivDatabase:
         if not include_trashed:
             sql += " WHERE trashed_at IS NULL"
         return {str(r[0]) for r in self.conn.execute(sql).fetchall()}
+
+    def delete_wallpaper_file_indices(self, file_names) -> None:
+        """按文件名批量删除壁纸索引行 (后台旧索引核验用)。
+
+        file_names: 文件名字符串序列; 空则直接返回。
+        异常不吞, 交给调用方处理。
+        """
+        names = list(file_names or [])
+        if not names:
+            return
+        with self.conn:
+            self.conn.executemany(
+                "DELETE FROM wallpaper_files WHERE file_name=?",
+                [(name,) for name in names])
+
+    # -------- 壁纸夹归属索引 (wallpaper_files) 写入 --------
+    # 写入 SQL 全部集中在这里: core/wallpaper_index.py 只负责文件属性/token/md5
+    # 与参数准备。扫描批量与单文件登记的 SQL 列集合不同 (前者含 source_* 来源列),
+    # 因此两条路径各自保留一份完整语句, 不做通用 SQL 代理。
+
+    # 整夹扫描: 批量 upsert (含来源列) + 清理盘中已不存在的记录
+    _WALL_SCAN_UPSERT_SQL = (
+        "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
+        "change_token, artwork_id, page_num, source_artwork_id, source_page_num, "
+        "match_kind, confidence, scanned_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
+        "size=excluded.size, md5=excluded.md5, width=excluded.width, "
+        "height=excluded.height, change_token=excluded.change_token, "
+        "artwork_id=excluded.artwork_id, "
+        "page_num=excluded.page_num, "
+        "source_artwork_id=excluded.source_artwork_id, "
+        "source_page_num=excluded.source_page_num, "
+        "match_kind=excluded.match_kind, "
+        "confidence=excluded.confidence, scanned_at=excluded.scanned_at")
+
+    # 单文件登记: 调用方已知道归属, 不写来源列 (source_* 留给扫描/人工指定)
+    _WALL_FILE_UPSERT_SQL = (
+        "INSERT INTO wallpaper_files(file_name, dir, mtime, size, md5, width, height, "
+        "change_token, artwork_id, page_num, match_kind, confidence, scanned_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(file_name) DO UPDATE SET dir=excluded.dir, mtime=excluded.mtime, "
+        "size=excluded.size, md5=excluded.md5, width=excluded.width, "
+        "height=excluded.height, change_token=excluded.change_token, "
+        "artwork_id=excluded.artwork_id, "
+        "page_num=excluded.page_num, match_kind=excluded.match_kind, "
+        "confidence=excluded.confidence, scanned_at=excluded.scanned_at")
+
+    def replace_wallpaper_file_indices(self, records, gone) -> int:
+        """整夹扫描结果回写: 批量 upsert ``records`` 并删除 ``gone`` 里的失效文件名。
+
+        records: [{"file_name", "dir", "mtime", "size", "md5", "width", "height",
+                   "change_token", "artwork_id", "page_num", "source_artwork_id",
+                   "source_page_num", "match_kind", "confidence", "scanned_at"}, ...]
+        gone: 磁盘上已不存在的文件名序列。
+        upsert 与过期行删除**同一个事务**: 扫描中途失败不能留下「新行已写、旧行还在」
+        的中间态。方法自己开 ``with self.conn``, 调用方不要再包一层事务, 也不要
+        在事务里调用 ``delete_wallpaper_file_indices`` (它会再次提交)。
+        返回删除的过期行数。
+        """
+        rows = list(records or [])
+        names = list(gone or [])
+        with self.conn:
+            if rows:
+                self.conn.executemany(self._WALL_SCAN_UPSERT_SQL, [
+                    (r["file_name"], r["dir"], r["mtime"], r["size"], r["md5"],
+                     r["width"], r["height"], r.get("change_token"),
+                     r["artwork_id"], r["page_num"],
+                     r.get("source_artwork_id"), r.get("source_page_num"),
+                     r.get("match_kind"), r.get("confidence"), r.get("scanned_at"))
+                    for r in rows])
+            if names:
+                self.conn.executemany(
+                    "DELETE FROM wallpaper_files WHERE file_name=?",
+                    [(n,) for n in names])
+        return len(names)
+
+    def upsert_wallpaper_file_index(self, params: tuple) -> None:
+        """单文件登记 (刚设为壁纸的那一张): 一个事务写一行。
+
+        params 按 ``_WALL_FILE_UPSERT_SQL`` 的列顺序给出, 由调用方准备好文件属性
+        (file_name, dir, mtime, size, md5, width, height, change_token, artwork_id,
+        page_num, match_kind, confidence, scanned_at)。
+        """
+        with self.conn:
+            self.conn.execute(self._WALL_FILE_UPSERT_SQL, params)
+
+    def forget_wallpaper_file_index(self, file_name: str) -> None:
+        """文件被移出壁纸夹后删掉索引里那一条 (单行, 一个事务)。"""
+        with self.conn:
+            self.conn.execute("DELETE FROM wallpaper_files WHERE file_name=?",
+                              (str(file_name),))
+
+    def adopt_author_for_folder(self, author_id, rel_prefix) -> None:
+        """把某文件夹 (相对图库根的前缀) 下 pages 对应作品的空 author_id 回填。
+
+        不覆盖已知作者。**整批事务由调用方控制**: 此方法不提交, 也不开 with。
+
+        前缀按字面匹配 (%, _ 及转义符 ! 均不具通配义), 仅尾部 % 通配。
+        """
+        prefix = str(rel_prefix or "").replace("\\", "/").strip("/")
+        if not prefix:
+            return
+        esc = (prefix.replace("!", "!!")
+                     .replace("%", "!%")
+                     .replace("_", "!_"))
+        self.conn.execute(
+            """UPDATE artworks SET author_id=?
+                WHERE (author_id IS NULL OR author_id='')
+                  AND artwork_id IN (
+                    SELECT DISTINCT artwork_id FROM pages
+                     WHERE local_path LIKE ? ESCAPE '!')""",
+            (author_id, f"{esc}/%"))
 
     def update_wallpaper_file_identities(self, updates: "list[tuple]") -> int:
         """按行快照条件更新壁纸索引身份列 (后台旧索引核验用), 返回实际更新行数。

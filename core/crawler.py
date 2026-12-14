@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 import random
 import urllib.request
@@ -27,7 +28,8 @@ from utils.author_naming import (
     pick_default_section, pick_section_parent,
 )
 from utils.config import load_config
-from utils.file_backup import ensure_overwrite_backup
+from utils.file_backup import ensure_overwrite_backup, validate_backup_result
+from utils.file_backup import file_sig as bak_file_sig
 from utils.file_identity import (
     file_identity, rename_no_overwrite, same_identity, unlink_if_identity,
 )
@@ -618,6 +620,25 @@ class PixivDownloader:
         cand = os.path.join(self.save_folder, str(old_rel).replace("/", os.sep))
         return cand if os.path.isfile(cand) else None
 
+    @staticmethod
+    def _download_file_stamp(path):
+        """仅在文件明确缺失时返回 None。无法核验时阻止覆盖。"""
+        try:
+            st = Path(path).stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"路径不是普通文件 {path}")
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+    @staticmethod
+    def _verified_backup(src_path, bak_path, reg):
+        """静图和动图都须取得已核验的备份，才能替换在位文件。"""
+        plan = ensure_overwrite_backup(
+            src_path, bak_path, registered_md5=getattr(reg, "md5", None),
+            registered_size=getattr(reg, "file_size_bytes", None))
+        return validate_backup_result(plan, bak_path)
+
     def _record_page_conversion(self, aid: str, pn: int, conv: dict) -> bool:
         """把转换来源记录写到页上 (失败只补原因, 不清空已有来源记录)。"""
         if conv.get("reuse"):
@@ -856,12 +877,33 @@ class PixivDownloader:
                         and "动图" not in (conv.get("note") or "")
                         and "多帧" not in (conv.get("note") or ""))
 
-        old_file = self._old_page_file(old_rel)
-        if old_file is None and dest_path.is_file():
+        def _backup_failed(exc):
+            self._cleanup_staging(staging, cur_path)
+            detail = (str(exc) or type(exc).__name__).splitlines()[0]
+            note = f"覆盖前备份失败，保留现有文件（{detail}）"
+            self.reporter.warn(f"⚠ {note}: {dest_path.name}")
+            return False, dict(conv, ok=False, conflict=True, keep_existing=True,
+                               reason="backup_failed", note=note,
+                               current_path=str(old_file or dest_path))
+
+        reg = old_file = None
+        try:
+            if force_overwrite:
+                # 读取异常不能当作无登记，否则可能用未登记的新图刷新唯一旧备份。
+                reg = self.db.get_page_info(aid, pn, strict=True)
+                old_rel = getattr(reg, "local_path", None) or old_rel
+            if old_rel:
+                old_path = Path(self.save_folder) / old_rel
+                if self._download_file_stamp(old_path) is not None:
+                    old_file = str(old_path)
+            dest_stamp = self._download_file_stamp(dest_path)
+            dest_exists = dest_stamp is not None
+        except Exception as e:
+            return _backup_failed(e)
+        if old_file is None and dest_exists:
             old_file = str(dest_path)
         # 目标路径已存在且不是当前登记文件 (如旧 JPG 旁边已有 PNG): 必须先核对
-        other_target = bool(old_file and Path(old_file) != dest_path
-                            and dest_path.is_file())
+        other_target = dest_exists and Path(old_file) != dest_path
 
         # ③ 目标已存在但不是当前登记文件: 内容一致才复用, 否则冲突并保留两份
         if other_target:
@@ -908,7 +950,7 @@ class PixivDownloader:
             need_fill = False
             if rel:
                 try:
-                    info = self.db.get_page_info(aid, pn)
+                    info = reg if force_overwrite else self.db.get_page_info(aid, pn)
                 except Exception:
                     info = None
                 need_fill = (info is None
@@ -947,21 +989,8 @@ class PixivDownloader:
         if old_file and force_overwrite:
             bak = old_file + ".bak"
             try:
-                reg = None
-                try:
-                    reg = self.db.get_page_info(aid, pn)
-                except Exception:
-                    reg = None
-                plan = ensure_overwrite_backup(
-                    old_file, bak,
-                    registered_md5=getattr(reg, "md5", None) if reg else None,
-                    registered_size=(getattr(reg, "file_size_bytes", None)
-                                     if reg else None))
-                if plan.get("action") == "refuse":
-                    raise OSError(plan.get("reason") or "备份不可核验")
-                bak_md5, bak_size = plan.get("bak_md5"), plan.get("bak_size")
-                if bak_md5 is None:
-                    raise OSError("备份文件指纹不可用")
+                plan = self._verified_backup(old_file, bak, reg)
+                bak_md5, bak_size = plan["bak_md5"], plan["bak_size"]
                 backup_reused = bool(plan.get("action") == "reuse")
                 if backup_reused:
                     self.reporter.log(
@@ -970,16 +999,15 @@ class PixivDownloader:
                 else:
                     self.reporter.log(f"💾 旧版已备份 → {os.path.basename(bak)}")
             except Exception as e:
-                self._cleanup_staging(staging, cur_path)
-                note = "覆盖前备份失败，保留现有文件"
-                self.reporter.warn(f"⚠ {note}: {str(e).splitlines()[0]}")
-                return False, dict(conv, ok=False, conflict=True,
-                                   keep_existing=True, reason="backup_failed",
-                                   note=note, current_path=str(old_file))
+                return _backup_failed(e)
         # 目标原不存在: 切换前再确认一次, 防止被其他操作创建后覆盖
-        if dest_path.exists() and not same_path:
+        try:
+            current_stamp = self._download_file_stamp(dest_path)
+        except OSError as e:
+            return _backup_failed(e)
+        if current_stamp != dest_stamp:
             self._cleanup_staging(staging, cur_path)
-            note = "切换前目标路径被其他操作创建，保留现有文件"
+            note = "切换前目标文件已变化，保留现有文件"
             self.reporter.warn(f"⚠ {note}: {dest_path.name}")
             return False, dict(conv, ok=False, conflict=True, keep_existing=True,
                                reason="target_conflict", note=note,
@@ -1337,22 +1365,21 @@ class PixivDownloader:
 
         filename = f"{artwork_id}.gif"
         out_path = os.path.join(save_dir, filename)
-        pinfo = self.db.get_page_info(artwork_id, 0)
+        try:
+            pinfo = self.db.get_page_info(artwork_id, 0, strict=True)
+            original = self._download_file_stamp(out_path)
+            if force_overwrite and original is not None:
+                bak_path = out_path + ".bak"
+                plan = self._verified_backup(out_path, bak_path, pinfo)
+                action = "沿用备份" if plan["action"] == "reuse" else "旧版已备份"
+                self.reporter.log(f"💾 {action} → {os.path.basename(bak_path)}")
+        except Exception as e:
+            raise UgoiraError(f"动图覆盖前备份失败，保留原文件（{e}）") from e
         if not force_overwrite and pinfo is not None \
-                and int(pinfo.status or 0) == PSt.DONE and os.path.isfile(out_path):
+                and int(pinfo.status or 0) == PSt.DONE and original is not None:
             self.reporter.progress(1, 1, f"{filename} → 已存在")
             self._fire_progress("artwork_page", 1, 1, filename)
             return 1, 1
-        # 强制重下: 旧 gif 先备份为 .bak (与静图通道同一套, 恢复入口在图库「备份管理」)
-        if force_overwrite and os.path.isfile(out_path):
-            bak_path = out_path + ".bak"
-            try:
-                if os.path.exists(bak_path):
-                    os.remove(bak_path)
-                shutil.copy2(out_path, bak_path)
-                self.reporter.log(f"💾 旧版已备份 → {os.path.basename(bak_path)}")
-            except Exception as e:
-                self.reporter.warn(f"旧版备份失败(跳过备份): {str(e).splitlines()[0]}")
 
         self.reporter.progress(1, 1, f"下载动图 {len(frames)} 帧…")
         self._fire_progress("artwork_page", 1, 1, filename)
@@ -1373,7 +1400,25 @@ class PixivDownloader:
 
         # 合成阶段: 只上报阶段文字 (不估算帧编码百分比), 合成失败仍走原下载失败路径
         self._fire_progress("artwork_page", 0, 1, "正在合成动图")
-        wh = compose_ugoira_gif(zip_bytes, frames, out_path)
+        # 先合成到同目录临时文件，避免合成失败截断旧图。
+        import uuid
+        candidate = Path(save_dir) / f".vixiq-new-{uuid.uuid4().hex}.tmp"
+        try:
+            wh = compose_ugoira_gif(zip_bytes, frames, str(candidate))
+            if wh:
+                if self._download_file_stamp(out_path) != original:
+                    raise OSError("下载期间目标文件已变化")
+                if force_overwrite and original is not None:
+                    validate_backup_result(plan, bak_path)
+                    # 下载/合成耗时较长, 落盘前再核一次备份是否仍是登记的那份
+                    cur_md5, cur_size = bak_file_sig(bak_path)
+                    if cur_md5 != plan["bak_md5"] or cur_size != plan["bak_size"]:
+                        raise OSError("下载期间动图备份已变化或无法核验")
+                self._replace_file(candidate, out_path)
+        except Exception as e:
+            raise UgoiraError(f"动图替换失败，保留原文件（{e}）") from e
+        finally:
+            self._cleanup_staging(candidate)
         if not wh:
             self.db.mark_page_status(artwork_id, 0, PSt.FAILED)
             self.not_found.append(filename)

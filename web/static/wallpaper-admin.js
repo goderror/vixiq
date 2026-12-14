@@ -2643,7 +2643,9 @@ async function wallAction(action, explicit) {
           timeout: 180000,
         },
         onDone: (r) => {
-          toast(`已送入 Windows 回收站 ${r.recycled ?? 0} 张`, 'ok');
+          const msg = `已送入 Windows 回收站 ${r.recycled ?? 0} 张`;
+          const indexWarning = String(r?.index_warning ?? '').trim();
+          toast(indexWarning ? `${msg}；${indexWarning}` : msg, indexWarning ? 'err' : 'ok');
         },
         onError: () => {},
       });

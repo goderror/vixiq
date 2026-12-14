@@ -1334,8 +1334,10 @@ async function wallAct(what) {
       return;
     }
     const nextName = r.next ? String(r.next).split(/[\\/]/).pop() : '';
+    const indexWarning = String(r?.index_warning ?? '').trim();
     toast('已将「' + id.name + '」送入 Windows 回收站'
-      + (nextName ? '；桌面已切换到「' + nextName + '」' : ''), 'ok');
+      + (nextName ? '；桌面已切换到「' + nextName + '」' : '')
+      + (indexWarning ? '；' + indexWarning : ''), indexWarning ? 'err' : 'ok');
     wallKey = ''; wallRefresh();
   }
 }
@@ -8907,6 +8909,7 @@ let _opFilter = 'all';
 async function loadOperations() {
   try {
     const r = await api('/api/logs/operations?limit=300');
+    if (!Array.isArray(r?.items)) return;  // 读取失败时保留上次成功加载的记录
     window._opData = r;
     paintOps();
   } catch (e) { /* 忽略: 设置页面板静默失败不影响主流程 */ }
@@ -8947,6 +8950,7 @@ async function clearOperations() {
   if (!confirm('清空全部操作记录？（只删除这份审计文本，不影响图库数据）')) return;
   try {
     const r = await api('/api/logs/operations/clear', { method: 'POST' });
+    if (r?.status !== 'ok') throw new Error(r?.error || '未能清空操作记录');
     toast(`已清空 ${r.cleared || 0} 条操作记录 ✓`, 'ok');
     window._opData = { items: [], total: 0, counts: { add: 0, update: 0, delete: 0 } };
     paintOps();
@@ -11809,18 +11813,36 @@ async function repairWorks(ids, label) {
       validate: r => apiErr(r),
     },
     onDone: (r) => {
+      const skipped = Array.isArray(r.skipped) ? r.skipped : [];
+      // 备份/登记失败会被后端整件跳过 (code === 'backup_failed')：既没重下也没备份,
+      // 不能并进普通「跳过」含糊带过, 也不能在没有 added 时谎称成功。
+      const backupFailed = skipped.filter(s => s && s.code === 'backup_failed');
+      const otherSkipped = skipped.filter(s => !s || s.code !== 'backup_failed');
       const parts = [];
       if (r.added) {
         parts.push(`已开始覆盖重下 ${r.added} 个` +
-          (r.backed_up ? `（旧文件已备份 ${r.backed_up} 张）` : '（本地还没有可覆盖的文件）'));
+          (r.backed_up ? `（旧文件已备份 ${r.backed_up} 张）` : ''));
       }
       if (r.in_queue) parts.push(`已在下载列表 ${r.in_queue} 个（跳过）`);
-      if ((r.skipped || []).length) {
-        parts.push(`跳过 ${r.skipped.length} 个`);
-        console.warn('[重下修复] 跳过明细', r.skipped);
+      if (otherSkipped.length) parts.push(`其他跳过 ${otherSkipped.length} 个`);
+      if (backupFailed.length) {
+        const first = backupFailed[0] || {};
+        const firstId = first.artwork_id == null ? '' : String(first.artwork_id);
+        // reason 是异常文本, 只作纯文本拼接 (toast), 不插入 HTML
+        const firstReason = String(first.reason || '').slice(0, 120);
+        parts.push(`⚠ ${backupFailed.length} 件因无法安全备份未重下（`
+          + (firstId ? `首件 #${firstId}` : '首件未知')
+          + (firstReason ? `, 原因: ${firstReason}` : '') + '）');
+        console.warn('[重下修复] 备份失败未重下', backupFailed);
       }
-      toast((r.added ? '♻ ' : '✓ ') + (parts.join('，') || '没有可重下的作品')
-        + (r.added ? '，进度见「下载任务」页' : ''), r.added ? 'ok' : 'info');
+      if (otherSkipped.length) console.warn('[重下修复] 其他跳过明细', otherSkipped);
+      const tail = r.added ? '，进度见「下载任务」页' : '';
+      if (backupFailed.length) {
+        toast((r.added ? '♻ ' : '⚠ ') + parts.join('，') + tail, r.added ? 'info' : 'err');
+      } else {
+        toast((r.added ? '♻ ' : '✓ ') + (parts.join('，') || '没有可重下的作品') + tail,
+          r.added ? 'ok' : 'info');
+      }
       refreshCart();
       if (r.added) setLastAction('library', [], '刚重下修复的作品');
     },
@@ -16443,7 +16465,7 @@ function showExitMask() {
     + ' stroke-linecap="round" stroke-linejoin="round">'
     + '<path d="M12 3v9"/>'
     + '<path d="M6.2 5.8a8 8 0 1 0 11.6 0"/></svg></div>'
-    + '<div>程序已退出，端口已释放</div><div style="font-size:13px;color:#9aa0a6">正在关闭标签页…</div>';
+    + '<div>程序正在退出</div><div style="font-size:13px;color:#9aa0a6">正在关闭标签页…</div>';
   document.body.appendChild(mask);
   // 尝试关闭当前标签页 (Chromium 允许关闭导航栈 < 2 条的页面, 本 SPA 不产生历史记录):
   // 若浏览器只剩当前这一个标签页, 关闭它即连浏览器窗口一起退出。
@@ -16453,9 +16475,16 @@ function showExitMask() {
 window.quitApp = async function () {
   if (!confirm('确认退出程序？\n\n• 后台服务将完全停止，所有占用端口立即释放\n• 浏览器驱动等后台进程一并关闭\n• 退出后本页面无法继续操作，下次使用需重新启动程序')) return;
   try {
-    await api('/api/app/quit', { method: 'POST' });
-  } catch (e) { /* 进程退出中, fetch 可能被中断, 属正常 */ }
-  showExitMask();
+    const result = await api('/api/app/quit', { method: 'POST' });
+    if (result?.status === 'quitting' || result?.status === 'already_quitting') {
+      showExitMask();
+    } else {
+      toast(result?.error || '退出请求未确认，请重试', 'err');
+    }
+  } catch (e) {
+    // SSE 可能先于 HTTP 响应到达。未收到退出广播时保留页面，允许重试。
+    if (!document.getElementById('quit-mask')) toast('未收到退出确认，请检查连接后重试', 'err');
+  }
 };
 
 // ============ 🧭 首次使用引导 ============
@@ -19347,6 +19376,11 @@ const _actQ = [];
 let _actTimer = null;
 let _actSeq = 0;
 
+// 在读取控件值或加入上报队列之前过滤。即使切换为明文显示，也保留按 ID 的保护。
+function _actSensitiveControl(el) {
+  return el?.type === 'password' || el?.id === 'tunnel-pin' || el?.id === 'ai-key';
+}
+
 function _actEl(el) {
   if (!el || !el.tagName) return '?';
   let s = el.tagName.toLowerCase();
@@ -19398,12 +19432,13 @@ document.addEventListener('click', (ev) => {
   const t = ev.target;
   const el = (t && t.closest)
     ? (t.closest('button, a, .tag, input, label, .tab, [role="button"]') || t) : t;
+  if (_actSensitiveControl(el)) return;
   actPush('CLICK', _actEl(el), Object.assign({ text: _actText(el) }, _actCtx(el)));
 }, true);
 
 document.addEventListener('change', (ev) => {
   const el = ev.target;
-  if (!el || !el.tagName) return;
+  if (!el || !el.tagName || _actSensitiveControl(el)) return;
   let v = el.value;
   if (el.type === 'checkbox' || el.type === 'radio') v = el.checked ? 'checked' : 'unchecked';
   else if (el.tagName === 'SELECT') {
@@ -19418,7 +19453,7 @@ let _actInputTimer = null;
 const _actInputPending = {};
 document.addEventListener('input', (ev) => {
   const el = ev.target;
-  if (!el || !el.tagName) return;
+  if (!el || !el.tagName || _actSensitiveControl(el)) return;
   if (el.type === 'range' || el.type === 'number') {
     actPush('INPUT', _actEl(el), Object.assign({ value: String(el.value).slice(0, 30) }, _actCtx(el)));
     return;
@@ -19443,6 +19478,7 @@ document.addEventListener('submit', (ev) => {
 
 // 快捷键 (只记带修饰键的组合, 普通按键不记 —— 否则打字段落会淹掉日志)
 document.addEventListener('keydown', (ev) => {
+  if (_actSensitiveControl(ev.target)) return;
   if (ev.ctrlKey || ev.altKey || ev.metaKey) {
     actPush('KEY', `Ctrl/Alt+${ev.key}`, { target: _actEl(ev.target) });
   }

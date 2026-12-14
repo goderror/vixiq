@@ -79,20 +79,23 @@ def _trim(p: Path) -> None:
 def read(limit: int = 200, kind: str = "") -> dict:
     """读最近操作记录 (新→旧)。返回 {items, total, counts}。"""
     rows: list[dict] = []
-    try:
+    # 与追加、裁剪和清空互斥，避免读到截断的中间状态。只有文件不存在才视为空。
+    with _LOCK:
         p = _log_path()
-        if p.is_file():
-            with p.open("r", encoding="utf-8") as f:
-                for ln in f:
-                    ln = ln.strip()
-                    if not ln:
-                        continue
+        try:
+            with p.open("rb") as f:
+                for line in f:
                     try:
-                        rows.append(json.loads(ln))
-                    except Exception:
+                        row = json.loads(line)
+                    except (ValueError, RecursionError):
                         continue
-    except Exception:
-        rows = []
+                    if not isinstance(row, dict) or row.get("kind") not in _KINDS:
+                        continue
+                    if "ids" in row and not isinstance(row["ids"], list):
+                        row.pop("ids")
+                    rows.append(row)
+        except FileNotFoundError:
+            pass
     counts = {"add": 0, "update": 0, "delete": 0}
     for r in rows:
         k = r.get("kind")
@@ -112,12 +115,13 @@ def read(limit: int = 200, kind: str = "") -> dict:
 def clear() -> int:
     """清空操作记录, 返回清掉的条数。"""
     with _LOCK:
+        p = _log_path()
         try:
-            p = _log_path()
-            if not p.is_file():
-                return 0
-            n = sum(1 for ln in p.open("r", encoding="utf-8") if ln.strip())
-            p.unlink(missing_ok=True)
-            return n
-        except Exception:
+            # 清空只统计非空行，损坏的编码不影响计数。
+            with p.open("rb") as f:
+                n = sum(1 for line in f if line.strip())
+        except FileNotFoundError:
             return 0
+        # 先关闭读取句柄再删除。权限或磁盘错误必须由路由返回失败。
+        p.unlink()
+        return n
