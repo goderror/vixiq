@@ -1,6 +1,6 @@
 'use strict';
 
-// 壁纸库「从图库生成壁纸」共用进度: 直接运行 app.js 内的真实函数。
+// 壁纸库「从图库生成壁纸」共用进度: 直接执行真实模块 wallpaper-library.js。
 // 覆盖: 点击即时受理/防重复、流动切计数、100% 后登记阶段、结果分类、空候选、
 // 启动失败、轮询短暂失败保留进度、切页/刷新接回同一任务、快速完成只留结果。
 
@@ -8,14 +8,14 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
+const LIBRARY_JS = path.resolve(__dirname, '../../web/static/wallpaper/wallpaper-library.js');
+const librarySrc = fs.readFileSync(LIBRARY_JS, 'utf8');
 const START = '// ===== 🖼 壁纸库  从图库按规则生成壁纸 =====';
-const END = 'async function clearWallDir() {';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少壁纸库生成进度代码块');
-const blockSrc = src.slice(a, b);
+const a = librarySrc.indexOf(START);
+if (a < 0) throw new Error('缺少壁纸库生成进度代码块');
+const end = librarySrc.indexOf('let bound = false;', a);
+if (end < 0) throw new Error('未找到绑定入口');
+const blockSrc = librarySrc.slice(a, end);
 
 function harnessBody() {
   function makeEl(id) {

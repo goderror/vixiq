@@ -125,10 +125,10 @@ class _Document:
         return [e for e in self.elements if e.tag == tag]
 
 
-_MANAGEMENT_DRAWER_STATE = "management-drawer-state.js"
-_MANAGEMENT_TOOLBAR = "management-toolbar.js"
+_MANAGEMENT_DRAWER_STATE = "common/management-drawer-state.js"
+_MANAGEMENT_TOOLBAR = "common/management-toolbar.js"
 _APP_JS = "app.js"
-_CONTROLLER_JS = "management-toolbar.js"
+_CONTROLLER_JS = "common/management-toolbar.js"
 
 
 class ManagementToolbarTests(unittest.TestCase):
@@ -334,11 +334,11 @@ class ManagementToolbarTests(unittest.TestCase):
         self.assertTrue(peek.has_ancestor_class("tabs"), "#mgmt-peek must live in .tabs")
         self.assertIsNotNone(peek.get("hidden"), "#mgmt-peek 默认隐藏")
 
-        css = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(encoding="utf-8")
+        css = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.css").read_text(encoding="utf-8")
         self.assertIn("main.management-compact .management-main", css)
         self.assertIn("main.management-compact.management-peek .management-main", css)
 
-        js = (PROJECT_ROOT / "web" / "static" / "management-toolbar.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.js").read_text(encoding="utf-8")
         for token in ("function peekOpen", "function peekClose", "function paintPeek",
                       "function peekNoAnim"):
             self.assertIn(token, js, token)
@@ -359,24 +359,36 @@ class ManagementToolbarTests(unittest.TestCase):
         btn = self.doc.find_by_id("cards-density-btn")
         self.assertIsNotNone(btn, "missing #cards-density-btn")
         self.assertTrue(btn.has_ancestor_class("account-wrap"))
-        self.assertEqual(btn.get("onclick"), "cardsToggle()")
+        self.assertIsNone(btn.get("onclick"), "#cards-density-btn 由 card-density.js 绑定, 不应有 onclick")
 
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        density_js = (PROJECT_ROOT / "web" / "static" / "common/card-density.js").read_text(encoding="utf-8")
         self.assertIn("main.cards-collapsed #tab-library .work-card .w-body", css)
         self.assertIn("main.cards-collapsed #tab-wallpapers .wf-card .wf-meta", css)
         self.assertIn(".card-peek {", css)
         # 2026-11-18: 抽屉必须低于标签栏/吸顶菜单, 且命中判定要用 elementFromPoint,
         # 否则卡片滚到菜单下面后鼠标划过菜单也会弹抽屉; 悬停还要停留半秒。
         self.assertIn("position: fixed; z-index: 19;", css)
-        self.assertIn("elementFromPoint", appjs)
-        self.assertIn("CARD_PEEK_DELAY = 500", appjs)
         self.assertIn("z-index: 60;", css)
         self.assertIn("z-index: 50;", css)
         self.assertNotIn("main.cards-collapsed #tab-library .work-card .pages-badge", css)
 
+        self.assertEqual(
+            appjs.count("window.VixiqCardDensity.create("), 1,
+            "app.js 需恰好一次 window.VixiqCardDensity.create(",
+        )
+        self.assertEqual(
+            appjs.count("cardDensity.bind();"), 1,
+            "app.js 需恰好一次 cardDensity.bind();",
+        )
+
+        self.assertIn("elementFromPoint", density_js)
+        self.assertIn("CARD_PEEK_DELAY = 500", density_js)
         for token in ("function cardsToggle", "function cardPeekShow", "function cardPeekHide"):
-            self.assertIn(token, appjs, token)
+            self.assertIn(token, density_js, token)
+        self.assertIn("#cards-density-btn", density_js)
+        self.assertIn("addEventListener('click', cardsToggle)", density_js)
 
     # ------------------------------------------------------------------ #
     def test_asset_versions_and_script_order(self):
@@ -416,7 +428,7 @@ class ManagementToolbarTests(unittest.TestCase):
 
         def index_of(name):
             for i, src in enumerate(script_srcs):
-                base = src.split("?", 1)[0].rsplit("/", 1)[-1]
+                base = src.split("?", 1)[0].removeprefix("/static/")
                 if base == name:
                     return i
             self.fail("script %r not found" % name)
@@ -427,9 +439,9 @@ class ManagementToolbarTests(unittest.TestCase):
             "management-drawer-state.js must load before management-toolbar.js",
         )
         self.assertLess(
+            index_of(_MANAGEMENT_TOOLBAR),
             index_of(_APP_JS),
-            index_of(_CONTROLLER_JS),
-            "app.js must load before controller.js",
+            "management-toolbar.js must load before app.js",
         )
 
     # ------------------------------------------------------------------ #
@@ -442,7 +454,7 @@ class ManagementToolbarTests(unittest.TestCase):
         self.assertNotIn("pull(distance, threshold)", state_js)
 
         toolbar_js = (PROJECT_ROOT / "web" / "static" / _MANAGEMENT_TOOLBAR).read_text(encoding="utf-8")
-        for token in ("vixiq.mgmt.mode.v1", "window.managementMenuExpand",
+        for token in ("vixiq.mgmt.mode.v1",
                       "function peekSchedule", "nav.addEventListener('mousemove'",
                       "function onTabChange", "managementMenuExpand",
                       "mgmt-pull-hint", "PULL_THRESHOLD", "function addPull",
@@ -450,6 +462,29 @@ class ManagementToolbarTests(unittest.TestCase):
             self.assertIn(token, toolbar_js, token)
         for old in ("PULL_WHEEL_NEED", "consumePull("):
             self.assertNotIn(old, toolbar_js, old)
+        self.assertNotIn("window.managementMenuExpand", toolbar_js)
+        self.assertNotIn("window.ManagementDrawerState", toolbar_js)
+        self.assertIn("window.VixiqManagementToolbar", toolbar_js)
+        self.assertIn("window.VixiqManagementDrawerState", state_js)
+        self.assertNotIn("module.exports", state_js)
+
+        appjs = (PROJECT_ROOT / "web" / "static" / _APP_JS).read_text(encoding="utf-8")
+        self.assertEqual(
+            appjs.count("window.VixiqManagementToolbar.create("), 1,
+            "app.js 需恰好一次 window.VixiqManagementToolbar.create(",
+        )
+        self.assertEqual(
+            appjs.count("managementToolbar.bind();"), 1,
+            "app.js 需恰好一次 managementToolbar.bind();",
+        )
+        self.assertEqual(
+            appjs.count("window.VixiqManagementDrawerState.create"), 1,
+            "app.js 需恰好一次 window.VixiqManagementDrawerState.create",
+        )
+        self.assertIn(
+            "managementMenuExpand: () => managementToolbar.managementMenuExpand()",
+            appjs,
+        )
 
         # 分页行必须是工具栏的第一个块，分页内容与右端菜单按钮分离
         for name in ("library", "authors", "wallpapers"):
@@ -476,7 +511,7 @@ class ManagementToolbarTests(unittest.TestCase):
             self.assertIn("mgmt-menu-toggle", toggle.classes())
 
         # main / 面板顶部留白归零: 展开态与收起态的分页行都贴住标签栏
-        css = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(encoding="utf-8")
+        css = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.css").read_text(encoding="utf-8")
         self.assertIn("main.management-page { padding-top: 0; }", css)
         self.assertIn("main.management-page .management-panel { padding-top: 0; }", css)
         self.assertIn(".management-toolbar > .management-pager:first-child", css)

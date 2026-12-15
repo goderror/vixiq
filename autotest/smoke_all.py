@@ -50,7 +50,7 @@ from typing import Callable
 
 # ---- 路径常量 ----
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_EXPECTED_FRONTEND_VERSION = "20261214c"
+_EXPECTED_FRONTEND_VERSION = "20261215r"
 REPORT_PATH = PROJECT_ROOT / "autotest" / "SMOKE_REPORT.md"
 LOCK_PATH = PROJECT_ROOT / "autotest" / "_running.lock"
 assert (PROJECT_ROOT / "main.py").is_file(), (
@@ -3180,6 +3180,28 @@ def run_suite() -> SuiteResult:
     suite.add("T212", "🛡 壁纸安全模式: 来源/归属/MD5 多命中聚合 + 人工重归属与同名替换 + 当前桌面/回收站 (隔离数据)", t212_safemode_wallpaper_guard)
     suite.add("T213", "☑ 图库全选对齐壁纸管理: 共用 16px 方框/三态/取消全选文案 + 选中/分页/空结果保持 (静态)", t213_gallery_select_all_shared)
     suite.add("T214", "👤 作者管理: 关注状态缓存/账号隔离 + 批量关注/并集查看/删除保护/添加作者 (隔离数据)", t214_author_management)
+    suite.add("T215", "📋 前端列表请求乱序与离线缓存回归 (Node)", t215_frontend_requests_and_cache)
+    suite.add("T216", "🧱 前端结构与脚本边界: check_frontend 校验结构/脚本边界/页面资源 (静态)", t216_frontend_structure)
+    suite.add("T217", "🧰 前端公共请求工具与弹窗模块回归 (Node)", t217_frontend_common)
+    suite.add("T218", "🧰 前端公共事件工具模块回归 (Node)", t218_frontend_common_events)
+    suite.add("T219", "🗂 前端新图库模块回归 (Node)", t219_frontend_library_catalog)
+    suite.add("T220", "图库筛选、视图、批量选择和共用作品卡片", t220_library_view_and_cards)
+    suite.add("T222", "图库导入、转换、同步、缺失清理与整理模块", t222_gallery_maintenance)
+    suite.add("T223", "图库体检、来源搜索、认领与重下修复", t223_gallery_workflows)
+    suite.add("T224", "备份恢复、操作记录、智能刷新与后台核对", t224_backup_refresh)
+    suite.add("T225", "作者管理、详情、关注、对账与作品翻页", t225_author_workflows)
+    suite.add("T226", "网络查询、推荐、分页与缩略图过期回调", t226_online_search)
+    suite.add("T227", "购物车、下载控制、进度与按钮状态回显", t227_download_ui)
+    suite.add("T228", "反搜收件箱、任务轮询、上传及采纳", t228_reverse_ui)
+    suite.add("T229", "标签工作台、目录预览及来源站点设置", t229_tag_workspace_ui)
+    suite.add("T230", "账号切换、登录取消、收藏及缩略图任务", t230_login_cache_ui)
+    suite.add("T231", "系统设置、目录选择和首次引导", t231_settings_ui)
+    suite.add("T232", "运行诊断、活动日志、版本、事件与页面生命周期", t232_runtime_ui)
+    suite.add("T233", "桌面壁纸、裁剪、索引与副本管理", t233_wallpaper_ui)
+    suite.add("T234", "大图查看器、缩放拖动、以图搜图和统计页", t234_viewer_ui)
+    suite.add("T235", "卡片、图片安全、页数与导航装配", t235_frontend_entry)
+    suite.add("T236", "壁纸管理工厂、选区、分组与回收站", t236_wallpaper_admin)
+    suite.add("T221", "🗂 前端图库模块接线: 编辑/批量/分页/回收站创建与事件绑定 (Node)", t221_library_mutations)
     suite.add("T201", "🗑️ 清理缺失作品: 预览核对 + 复核/清理/回收阶段 + 跳过失败与任务归属 (隔离数据)", t201_missing_cleanup_progress)
     suite.add("T202", "🧹 清理临时目录: 扫描→逐顶层项计数 + 跳过/失败/链接保护 + 互斥 (隔离数据)", t202_temp_clean_progress)
     suite.add("T203", "✏️ 编辑作品: 只保存/记录实际改动 + 无改动不写库不刷新 (隔离数据)", t203_library_edit_actual_changes)
@@ -4040,7 +4062,7 @@ def t54_selfcheck_approval_actions() -> None:
         assert len(_items(j3["result"])) == 2, j3["result"]
 
         # ⑤ 前端接线静态检查 (改前端时别把逐条审批按钮丢掉)
-        appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        appjs = _gallery_scripts("check")
         assert "chkItemHtml" in appjs and "susAssignAuthor" in appjs \
             and "susReverseSource" in appjs, "报告应保留逐条处理按钮"
         assert "/api/library/self-check-dismiss" in appjs, "处理完应向报告同步移除"
@@ -4140,16 +4162,21 @@ def t55_readable_labels_and_title_repair() -> None:
         assert 'filrename' in apply_src, "library_tidy_apply.py 缺少 filrename"
         # ⑥ 前端接线静态检查: 列表用可读标签 + ID 小灰字可点击定位 + 整理预览含命名规范
         appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-        for token in ("libFocusArtwork", "id-chip", "📝 命名规范"):
-            assert token in appjs, f"app.js 缺少 {token}"
+        opsjs = (PROJECT_ROOT / "web" / "static" / "system/operation-log.js").read_text(encoding="utf-8")
+        for token in ("libFocusArtwork", "id-chip"):
+            assert token in opsjs, f"operation-log.js 缺少 {token}"
+        assert 'data-ops-action="focus"' in opsjs, "operation-log.js 缺少 data-ops-action=\"focus\""
         # ⑦ 审批「指定作者」也要有关键词下拉 (复用编辑作者 combo) + 整理预览说明折叠 + 类型徽标补 U+FE0F
         #   + 单向闭环: 「待确认」行内提供「采用夹名」回流写入按钮
-        for token in ("sus-author-combo", "makeEditAuthorCombo($('#sus-author-name')",
-                      "tidyHelpToggle", "TYPE_TIP", "🏷\ufe0f 目录规范",
+        checkjs = _gallery_scripts("check")
+        tidyjs = _gallery_scripts("tidy")
+        for token in ("sus-author-combo", "makeEditAuthorCombo($('#sus-author-name')"):
+            assert token in checkjs, f"library-check.js 缺少 {token}"
+        for token in ("📝 命名规范", "tidyHelpToggle", "TYPE_TIP", "🏷\ufe0f 目录规范",
                       "tidyAdoptClaim", "adopt-claim"):
-            assert token in appjs, f"app.js 缺少 {token}"
+            assert token in tidyjs, f"library-tidy.js 缺少 {token}"
         # ⑧ 反向自愈已移除: 不再有「作者更正」自动改写数据库的入口
-        assert "fixauthor" not in appjs, "app.js 不应再残留 fixauthor"
+        assert "fixauthor" not in (appjs + checkjs + tidyjs), "app.js 不应再残留 fixauthor"
         assert "fixauthor" not in srv_src, "server.py 不应再残留 fixauthor"
         assert "fixauthor" not in plans_src, "library_tidy_plans.py 不应再残留 fixauthor"
         assert "fixauthor" not in apply_src, "library_tidy_apply.py 不应再残留 fixauthor"
@@ -4328,7 +4355,7 @@ def t57_deleted_flag_is_a_field() -> None:
         #   (repair_id_titles 里保留 LIKE 是为了清理旧占位标题, 那不是筛选)
         srv = _library_source("trash")
         sto = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
-        appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("image-utils")
         assert 'where.append("a.title LIKE' not in sto, "「已删除」筛选不该再依赖标题文案"
         assert sto.count("a.deleted_at IS NOT NULL") >= 4, "四处查询的「已删除」筛选都应改用字段"
         assert "deleted_at" in sto and "mark_artwork_deleted" in sto
@@ -4590,14 +4617,14 @@ def t60_foreign_author_from_source_page() -> None:
 
     # 静态接线: 反搜结果带 author_src / 后端透传 / 前端对索引名给徽标且不预填作者
     srv = _library_source("source_search")
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = _gallery_scripts("sources")
     rsrc = (PROJECT_ROOT / "core" / "reverse_search.py").read_text(encoding="utf-8")
     assert "author_src" in srv and '"author_src": hit.get("author_src")' in srv
     assert "_enrich_foreign_author" in rsrc and "_artstation_author" in rsrc
     assert "projects/{m.group(1)}.json" in rsrc
     for token in ("saucenao_index", "索引名·可能过时", "otherIdx", "author_src === 'page'"):
-        assert token in appjs, f"app.js 缺少 {token}"
-    assert "'${esc(firstOther.author_name || firstOther.handle || '')}'" not in appjs, \
+        assert token in appjs, f"library-sources.js 缺少 {token}"
+    assert "${esc(firstOther.author_name || firstOther.handle || '')}" not in appjs, \
         "索引名不得再被直接预填进确认按钮"
 
 
@@ -7128,13 +7155,13 @@ def t95_author_reconcile_and_claim_image() -> None:
                 assert db9.get_work_info("999001").done, "加附加页后仍是完整"
 
             # ⑦ 前端接线 (静态): 多选 + 两种批量认领 + "点选不重建 DOM"(滚动条不跳顶的根因防线)
-            appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            appjs = _author_scripts("reconcile")
             css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
             for token in ("rcDoClaimMulti", "rcDoClaimPairs", "rcTogglePair", "selLocals",
                           "selPixivs", "data-rc-local", "data-rc-pixiv"):
                 assert token in appjs, f"对账台缺少 {token}"
             # 点选必须走"只切选中态"的轻量重画: 调 paintReconcileSelection, 绝不整块重画
-            pick = appjs.split("window.rcPickLocal = function")[1].split("window.rcPickPixiv")[0]
+            pick = appjs.split("function rcPickLocal(")[1].split("function rcPickPixiv(")[0]
             assert "paintReconcileSelection()" in pick, "rcPickLocal 应只重画选中态"
             assert "paintReconcile()" not in pick, \
                 "rcPickLocal 不得整块重画(会重建 DOM → 两个网格滚动条跳回顶部)"
@@ -7271,7 +7298,7 @@ def t99_page_reorder_and_safemode_mask() -> None:
                     f"库内顺序应已互换: {dict(r0)}"
 
             # ④ 安全模式打码: 前端出图必须过 imgSrc/safeThumb (结构上保证不加载 R18 像素)
-            appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("lightbox-local", "library-similar") + _search_scripts("media-safety", "image-utils")
             assert "const R18_MASK_SVG" in appjs, "缺少安全模式占位图"
             assert "function imgSrc(u, w)" in appjs and "function safeThumb" in appjs
             assert "if (safemode && w && w.is_r18) return R18_MASK_SVG;" in appjs, \
@@ -7280,7 +7307,7 @@ def t99_page_reorder_and_safemode_mask() -> None:
                 "反搜页缩略图必须走 safeThumb, 不许裸用地址"
             assert "safeThumb(it.thumb, it)" in appjs or "safeThumb(hit.url, hit)" in appjs
             # 大图解锁: 只有点「显示」才允许加载真实原图
-            assert "pages[idx]._reveal = true" in appjs, "缺「显示」解锁这一张的逻辑"
+            assert "revealed.add(pages[idx])" in appjs and "_reveal: revealed.has(pages[idx])" in appjs, "缺「显示」解锁这一张的逻辑"
             assert "_reveal=1" in appjs, \
                 "大图解锁必须带标记让壁纸/回收站等受保护入口放行这一张"
             idx_html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
@@ -7322,7 +7349,8 @@ def t99_page_reorder_and_safemode_mask() -> None:
                 f"图库条目必须带 dl_state(否则按钮首屏是错的, 要异步纠正→闪): {it[:1]}"
             assert all(x["dl_state"] in ("downloaded", "in_queue", "partial", "none")
                        for x in it), it[:1]
-            assert "_libSig" in appjs and "_libMarkKeys" in appjs, \
+            libcatjs = (PROJECT_ROOT / "web" / "static" / "library/library-catalog.js").read_text(encoding="utf-8")
+            assert "_libSig" in libcatjs and "_libMarkKeys" in libcatjs, \
                 "图库列表必须按载荷签名跳过无变化的重画(否则删除会连闪两次)"
             # ③ Lightbox 左右翻页按钮必须锚在视口两端, 不随图片宽度移动
             css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
@@ -7665,7 +7693,10 @@ def t98_frontend_icon_variation_selector() -> None:
     }
     COMMENT_PREFIX = ("//", "/*", "*", "<!--", "#", "--")
     bad = []
-    for rel in ("web/static/app.js", "web/static/index.html"):
+    for rel in ("web/static/app.js", "web/static/index.html",
+                "web/static/authors/author-management.js", "web/static/authors/author-detail.js",
+                "web/static/authors/author-follow.js", "web/static/authors/author-reconcile.js",
+                "web/static/authors/author-works.js"):
         lines = (PROJECT_ROOT / rel).read_text(encoding="utf-8").split("\n")
         for no, ln in enumerate(lines, 1):
             if ln.lstrip().startswith(COMMENT_PREFIX):
@@ -7676,7 +7707,7 @@ def t98_frontend_icon_variation_selector() -> None:
     assert not bad, "这些用户可见图标缺 U+FE0F 变体选择符(会渲染成黑白/方框): " + ", ".join(bad)
 
     # 对账台入口的图标必须带变体选择符 (本轮的那一个)
-    appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+    appjs = _author_scripts("management")
     assert "\U0001F5C2\uFE0F" in appjs, "对账台图标应为 🗂️ (带 U+FE0F)"
 
 
@@ -7903,11 +7934,13 @@ def t100_trash_soft_delete_and_custom_import() -> None:
         assert 'id="trash-badge"' in indexh, "回收站角标要存在"
         assert "不知道刷什么时就点它" not in (indexh + appjs), \
             "刷新提示语要简化 (这个提示很蠢)"
-        for fn in ("function loadTrash", "window.trashRestoreArtwork", "window.trashPurgeArtwork",
-                   "function loadTrashBadge", "window.trashPurgeAll", "window.trashRestoreAll"):
-            assert fn in appjs, f"缺回收站前端函数: {fn}"
-        assert "移入回收站" in appjs, "删除入口文案要改成「移入回收站」"
-        assert "make_custom_artworks" in appjs, "导入要能透传「建自定义作品」选择"
+        trashjs = (PROJECT_ROOT / "web/static/library/library-trash.js").read_text(encoding="utf-8")
+        pagesjs = (PROJECT_ROOT / "web/static/library/library-pages.js").read_text(encoding="utf-8")
+        for fn in ("function loadTrash(", "const trashRestoreArtwork =", "function trashPurgeArtwork(",
+                   "function loadTrashBadge(", "function trashPurgeAll(", "function trashRestoreAll("):
+            assert fn in trashjs, f"缺回收站前端函数: {fn}"
+        assert "移入回收站" in pagesjs, "删除入口文案要改成「移入回收站」"
+        assert "make_custom_artworks" in _gallery_scripts("import"), "导入要能透传「建自定义作品」选择"
     finally:
         upaths.user_data, upaths.data_root = orig_ud, orig_dr
         _wsrv._recycle_files, _wsrv._kick_metadata_fill = orig_recycle, orig_kick
@@ -7927,20 +7960,21 @@ def t101_render_state_invariants() -> None:
       ② 打码态一变, 必须联动重画所有画缩略图的视图(不能只刷图库);
       ③ 任何渲染缩略图的 <img> 都必须走 imgSrc/safeThumb (裸 /api/local-img 一律视为走光)。
     """
-    appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8") + _search_scripts("system-settings") + _search_scripts("media-safety", "image-utils")
+    libcatjs = (PROJECT_ROOT / "web/static/library/library-catalog.js").read_text(encoding="utf-8")
     serverpy = (PROJECT_ROOT / "web/server.py").read_text(encoding="utf-8")
     storepy = (PROJECT_ROOT / "db/store.py").read_text(encoding="utf-8")
 
     # ① 渲染指纹含打码态 + 手动刷新强制重画
-    assert "function _libRenderSig(items)" in appjs, "缺少图库渲染指纹函数"
-    i0 = appjs.index("function _libRenderSig(items)")
-    sig_body = appjs[i0:i0 + 400]
+    assert "function _libRenderSig(items)" in libcatjs, "缺少图库渲染指纹函数"
+    i0 = libcatjs.index("function _libRenderSig(items)")
+    sig_body = libcatjs[i0:i0 + 400]
     assert "safemode" in sig_body, \
         "渲染指纹必须包含打码态(safemode) —— 否则切换打码后数据没变就不重画, 用户看到旧样子"
-    assert "const sig = _libRenderSig(items);" in appjs, "loadLibrary 必须用渲染指纹判定重画"
-    assert "opts.force || sig !== cont._libSig" in appjs, \
+    assert "const sig = _libRenderSig(items);" in libcatjs, "loadLibrary 必须用渲染指纹判定重画"
+    assert "opts.force || sig !== cont._libSig" in libcatjs, \
         "loadLibrary 必须支持 force 绕过指纹(显式动作要能强制重画)"
-    assert "loadLibrary({ resetPage: false, force: true })" in appjs, \
+    assert "loadLibrary({ resetPage: false, force: true })" in (PROJECT_ROOT / "web" / "static" / "system/smart-refresh.js").read_text(encoding="utf-8"), \
         "手动点刷新必须强制重画当前图库列表"
 
     # ② 打码态变化 → 联动重画所有缩略图视图
@@ -7951,7 +7985,7 @@ def t101_render_state_invariants() -> None:
         "loadSafemode 必须在打码态真的变化时联动重画(覆盖手动切换与 SSE 两条路径)"
     rv0 = appjs.index("async function refreshAllThumbViews()")
     rv_body = appjs[rv0:rv0 + 900]
-    assert "loadTrash" in rv_body and "renderSearch" in rv_body, \
+    assert "loadTrash" in rv_body and "redrawSearch();" in rv_body and "redrawSearch: () => onlineSearch.redrawSearch()" in appjs, \
         "重画要覆盖回收站与搜索结果, 不能只刷图库"
 
     # ③ 不允许裸 /api/local-img 进 <img> (必须走 imgSrc / safeThumb 才算打过码)。
@@ -7975,11 +8009,14 @@ def t101_render_state_invariants() -> None:
     #    would_empty_labels 是字符串, .join 抛 TypeError 被外层 catch 吞掉, 表现为
     #    「移入回收站失败…」toast + 界面毫无变化，点删除没反应、点几次都一样。
     #    这类"服务端字段形状与前端假设不一致"的 bug 静态就能拦。
+    pagesjs = (PROJECT_ROOT / "web/static/library/library-pages.js").read_text(encoding="utf-8")
     assert "r.would_empty_labels || r.would_empty || []).join" not in appjs, \
         "would_empty_labels 是字符串, 不能 .join —— 必须走 _emptyChoiceLabels() 做形状容错"
-    assert "function _emptyChoiceLabels(" in appjs, "缺少字段形状容错函数 _emptyChoiceLabels"
-    assert "_askEmptyChoice(_emptyChoiceLabels(r))" in appjs, \
-        "删空二选一的文案必须经 _emptyChoiceLabels 统一形状后再传给弹窗"
+    assert "r.would_empty_labels || r.would_empty || []).join" not in pagesjs, \
+        "would_empty_labels 是字符串, 不能 .join —— 必须走 _emptyChoiceLabels() 做形状容错"
+    assert "function _emptyChoiceLabels(" in pagesjs, "缺少字段形状容错函数 _emptyChoiceLabels (library-pages.js)"
+    assert "_askEmptyChoice(_emptyChoiceLabels(r))" in pagesjs, \
+        "删空二选一的文案必须经 _emptyChoiceLabels 统一形状后再传给弹窗 (library-pages.js)"
 
 
 def t102_activity_monitor() -> None:
@@ -8076,22 +8113,31 @@ def t102_activity_monitor() -> None:
             "列表型请求体要写出条数 + 头几个身份(如 items[1]:900001#3), 否则无法定位操作对象"
 
         # ⑥ 前端接线 (静态): 五类行为 + 批量发送 + 关页兜底 + 设置页查看入口
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
-        for k in ("actPush('CLICK'", "actPush('CHANGE'", "actPush('NAV'", "actPush('INPUT'",
-                  "actPush('KEY'", "fetch('/api/activity'", "keepalive: true", "beforeunload"):
+        appjs = _search_scripts("activity-log")
+        for k in ("actPush('CLICK'", "actPush('CHANGE'", "actPush('INPUT'",
+                  "actPush('KEY'", "api('/api/activity'", "keepalive: true", "beforeunload"):
             assert k in appjs, f"前端活动上报缺少: {k}"
         for kind in ("CLICK", "CHANGE", "INPUT", "KEY"):
-            send = appjs.index(f"actPush('{kind}'")
-            start = appjs.rfind("document.addEventListener(", 0, send)
-            assert start >= 0 and "_actSensitiveControl(" in appjs[start:send], \
-                f"{kind} 上报前必须先排除密码和密钥控件"
+            event = "keydown" if kind == "KEY" else kind.lower()
+            start = appjs.index(f"document.addEventListener('{event}'")
+            send = appjs.index(f"actPush('{kind}'", start)
+            guard = appjs.index("_actSensitiveControl(", start, send)
+            assert "document.addEventListener(" not in appjs[start + 1:send]
+            assert ".value" not in appjs[start:guard], f"{kind} 读取前必须排除敏感控件"
+        flush = appjs.index("function flushInputs()")
+        send = appjs.index("actPush('INPUT'", flush)
+        assert "_actSensitiveControl(it.el)" in appjs[flush:send], "延迟上报前须再次过滤敏感控件"
         assert "if (_actQ.length >= 30) actFlush();" in appjs, \
             "必须批量发送(攒够一批才发), 不能逐条发请求"
-        assert "window.openActivityLog" in appjs and "loadActivityStats" in appjs, \
+        assert "function openActivityLog" in appjs and "loadActivityStats" in appjs, \
             "设置页应有「运行日志」查看入口"
-        assert "loadActivityStats()" in appjs, "切到设置页要刷新运行日志摘要"
+        entry = _gallery_scripts("app")
+        assert "actPush('NAV'" in _search_scripts("app-navigation")
+        assert "actPush: (...args) => actPush(...args)" in entry and "loadActivityStats()" in entry
+        assert "activityLog.bind();" in entry and "activityLog.flush" in entry
+        assert "openActivityLog(2000)" in appjs and "openActivityLog()" in appjs
         indexh = (PROJECT_ROOT / "web/static/index.html").read_text(encoding="utf-8")
-        assert 'id="activity-stats"' in indexh and "openActivityLog()" in indexh, \
+        assert 'id="activity-stats"' in indexh and 'id="activity-recent"' in indexh and 'id="activity-long"' in indexh, \
             "设置页要有运行日志卡片"
         # → 改名
         assert "活动现场" not in indexh, "旧名字又回来了"
@@ -8224,7 +8270,7 @@ def t103_check_recheck_report() -> None:
                 "跨字段重复的条目要按 (type, ref) 去重"
 
             # ⑦ 前端接线 (静态): 复检结论要展示给用户, 不能只有总数
-            appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+            appjs = _gallery_scripts("check")
             assert "function recheckHintHtml" in appjs and "function recheckBlockHtml" in appjs, \
                 "前端要有复检结论的展示函数"
             assert "recheckHintHtml(rc)" in appjs and "recheckBlockHtml(rc)" in appjs, \
@@ -8362,10 +8408,11 @@ def t104_reverse_inbox_outlet() -> None:
         assert r.get("over_limit") == 1, r
 
         # ⑦ 前端接线 (静态): 单张/批量都要有出口
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+        appjs = _reverse_scripts("search", "adopt", "tasks")
         indexh = (PROJECT_ROOT / "web/static/index.html").read_text(encoding="utf-8")
-        for k in ("window.revAdopt", "window.revDiscard", "function revSelectedRels",
-                  "data-rel=", "revAdopt(['", "revDiscard(['", "r.over_limit"):
+        for k in ("function revAdopt(", "function revDiscard(", "function revSelectedRels",
+                  "data-rel=", 'data-reverse-action="adopt"', 'data-reverse-action="discard"',
+                  "revAdopt([rel])", "revDiscard([rel])", "r.over_limit"):
             assert k in appjs, f"前端缺少反搜出路接线: {k}"
         assert 'id="reverse-adopt-sel"' in indexh and 'id="reverse-drop-sel"' in indexh, \
             "待反搜区要有批量「入库选中 / 丢弃选中」按钮"
@@ -8503,7 +8550,7 @@ def t105_same_name_author_and_gather_files() -> None:
                                  "pixiv_id": "40892639"}).status_code == 400
 
         # ④ 前端接线 (静态): ⚠ 提示 + 一键绑定 + 归拢结果如实回报
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+        appjs = _author_scripts("management", "detail")
         for k in ("same_name_pixiv", "c-warn", "files_gathered", "gather_failed",
                   "bindAuthorPixiv"):
             assert k in appjs, f"前端缺少同名提示/归拢接线: {k}"
@@ -8590,7 +8637,7 @@ def t106_author_works_paging() -> None:
         assert j2["works_offset"] == 0 and len(j2["works"]) == 60, j2.get("works_offset")
 
         # ⑤ 前端接线 (静态)
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+        appjs = _author_scripts("works", "app") + _search_scripts("online-search")
         for k in ("AUTHOR_WORKS_PAGE", "function worksPagerHtml", "authorWorksPage",
                   "works_offset", "works_total", "&offset=", "上一批", "下一批"):
             assert k in appjs, f"前端缺少作者作品翻批接线: {k}"
@@ -8828,7 +8875,7 @@ def t107_auto_bookmark_and_follow() -> None:
         assert client.post("/api/pixiv-actions", json={}).status_code == 400
 
         # ⑦ 前端接线 (静态)
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+        appjs = _author_scripts("app", "follow", "works") + _search_scripts("search-results") + _search_scripts("pixiv-account")
         for k in ("toggleFollowAuthor", "paintFollowBtn", "hydrateFollowButtons",
                   "data-follow-aid", "/api/pixiv/follow", "toggleAutoBookmark",
                   "setBookmarkVisibility", "loadPixivActions", "/api/pixiv-actions"):
@@ -8842,7 +8889,7 @@ def t107_auto_bookmark_and_follow() -> None:
         import re as _re
         bare = _re.findall(r"renderAuthorCard\(res\.author\)", appjs)
         assert not bare, f"作者卡漏传 withButton(=true), 会没有关注/加入清单按钮: {bare}"
-        assert "renderAuthorCard(res.author, true)" in appjs, \
+        assert "renderAuthorCard(res.author, true, true)" in appjs, \
             "作品页的作者卡要带关注/加入清单按钮"
         assert "hydrateFollowButtons(box, type === 'author' || type === 'artwork')" in appjs, \
             "作品页只有一个作者, 关注状态该预取(否则已关注的也显示成「♡ 关注」)"
@@ -8877,7 +8924,7 @@ def t108_rev_task_clear_failed_and_settings_layout() -> None:
     ② 设置页两列卡片必须用 minmax(0,1fr) 而不是 1fr —— 1fr 的下限是内容 min-content，
        操作记录里一条超长行就能把整列顶到远超 50%，把同行的「体检与审批」挤到很右边。
     """
-    appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+    appjs = _reverse_scripts("tasks")
     indexh = (PROJECT_ROOT / "web/static/index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web/static/style.css").read_text(encoding="utf-8")
 
@@ -8899,7 +8946,7 @@ def t108_rev_task_clear_failed_and_settings_layout() -> None:
     assert ".card-row > .card.mini { min-width: 0; }" in css, "网格项也要 min-width:0"
     assert "flex-wrap: wrap;" in css and ".op-item" in css, "操作记录行要能换行"
     # 单批作者结果不摆常驻禁用的翻批按钮
-    assert "wp-single" in appjs and ".works-pager.wp-single" in css, \
+    assert "wp-single" in _author_scripts("works") and ".works-pager.wp-single" in css, \
         "只有一批时不该一直显示上一批/下一批按钮"
 
 
@@ -9164,10 +9211,12 @@ def t110_check_report_no_stale_items() -> None:
         assert j4.get("bar_dismissed"), "重启后仍保持收起"
 
         # ⑤ 前端接线 (静态): 收起按钮 / 没待处理就不显示 / 新文案 / 去重兜底
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+        syncjs = _gallery_scripts("sync")
         for k in ("dismissCheckBar", "/api/library/check-report/dismiss", "bar_dismissed",
-                  "const showReport = !!rc && liveN > 0 && !rc.bar_dismissed",
-                  "const uniq = (arr)", "auto_resolved",
+                  "const showReport = !!rc && liveN > 0 && !rc.bar_dismissed"):
+            assert k in syncjs, f"前端缺少接线/文案: {k}"
+        appjs = _gallery_scripts("check")
+        for k in ("const uniq = (arr)", "auto_resolved",
                   # 2026-09-27 报告弹窗改版: 分节标题「标题 · 说明 · 计数」三段式 +
                   # 统计徽标 + 判据折进 <details>, 不许再回到长句堆叠的老样子
                   # 第 5 项起报告按「缺失 / 损坏 / 待补资料 / 待整理目录」四组展示
@@ -9183,7 +9232,7 @@ def t110_check_report_no_stale_items() -> None:
         for k in (".chk-stats", ".chk-sec-note", ".chk-recheck-head", ".chk-help"):
             assert k in css, f"体检新版式的样式缺失: {k}"
         seg_a = appjs.index("function chkSectionHtml(")
-        seg_b = appjs.index("window.chkIgnore")
+        seg_b = appjs.index("function chkIgnore(")
         seg = appjs[seg_a:seg_b]
         seg = re.sub(r"(?m)^[ \t]*//.*$", "", seg)       # 剥整行注释, 别拿注释里的自述当文案
         for bad in ("分两类的判据", "不敢当成", "顺手核对", "没有可疑项 ✓", "没有待办项 ✓",
@@ -9282,7 +9331,7 @@ def t111_timestamp_format_and_updated_sort() -> None:
         "体检「② 离线清理」也要顺手统一时间戳"
     mainpy = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
     assert "_normalize_timestamps_at_startup()" in mainpy, "启动时要自动纠正(不用等用户跑体检)"
-    appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
+    appjs = _gallery_scripts("check")
     assert "timestamps_fixed" in appjs, "体检结果里要显示这一项"
 
 
@@ -9362,8 +9411,10 @@ def t112_reverse_stale_failed_tasks_pruned() -> None:
                                    "WHERE artwork_id LIKE 'ext_%'").fetchone()[0] == 1
 
         # ④ 前端接线: 文案要如实 + 入库/丢弃后当场把行去掉
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
-        assert "revDropFromRun(list)" in appjs, "入库/丢弃后要把那几行从本次任务里去掉"
+        appjs = _reverse_scripts("tasks", "adopt")
+        assert appjs.count("revDropFromRun(removed)") >= 2, "两种入库均须按实际移走结果更新任务"
+        assert "if (count === list.length) revDropFromRun(list)" in appjs
+        assert "revDropFromRun(list.filter(rel => !kept.has(rel)))" in appjs
         assert "待反搜区已空，这些记录不会再出现" in appjs, "清空失败的提示要如实"
         assert "条失败任务（文件仍在待反搜区）" not in appjs, \
             "不许再无脑提示「文件仍在待反搜区」"
@@ -9443,8 +9494,8 @@ def t113_reconcile_corrupt_no_false_positive_and_report() -> None:
             f"损坏文件修好后报告里那条要消失, 实得 {j2['suspicious']}"
 
         # ④ 前端接线: 报告里 corrupt 那组要能一键「♻ 重下修复」(路径→作品的映射不能丢)
-        appjs = (PROJECT_ROOT / "web/static/app.js").read_text(encoding="utf-8")
-        assert "'corrupt'" in appjs and "repairWorks" in appjs, "损坏组要有一键重下修复入口"
+        appjs = _gallery_scripts("check")
+        assert "'corrupt'" in appjs and "chkRepairGroup" in appjs and "repairWorks" in _gallery_scripts("repair"), "损坏组要有一键重下修复入口"
     finally:
         upaths.user_data, upaths.data_root = orig_ud, orig_dr
         import web.server as wsrv2
@@ -9618,12 +9669,13 @@ def t115_queue_clear_scope_and_writeback_guard() -> None:
         db.close()
 
     # E 前端静态检查
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web" / "static" / "download/download-tasks.js").read_text(encoding="utf-8")
+    appjs += (PROJECT_ROOT / "web" / "static" / "download/download-status.js").read_text(encoding="utf-8")
     idx_html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     for token in ("function clearTasks", "TASK_CLEAR_SCOPE", "'/api/cart/clear'",
                   "expired: { text: '🔎 搜索来源'", "if (w.deleted) return false"):
-        assert token in appjs, f"app.js 缺少 {token}"
-    assert "clearDoneTasks" not in appjs, \
+        assert token in appjs, f"下载模块缺少 {token}"
+    assert "clearDoneTasks" not in appjs + _gallery_scripts("app"), \
         "旧的「清空已完成」实现应已被跟随筛选的 clearTasks 取代"
     assert 'id="dl-clear"' in idx_html, "index.html 缺少新的清空按钮"
     assert "🧹 清空当前栏" in idx_html, "清空按钮文案应说明「清当前栏」"
@@ -9794,9 +9846,9 @@ def t116_clear_running_task_actually_cancels() -> None:
             and "if not claimed:" in eng, "引擎每项开跑前必须用认领结果当闸门"
         assert "set_abort_callback(_make_abort(db, item_id))" in eng, \
             "引擎应给下载器注册逐项中止回调"
-        appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        appjs = (PROJECT_ROOT / "web" / "static" / "download/download-tasks.js").read_text(encoding="utf-8")
         assert "正在下载的任务会被中止" in appjs, "确认框文案应如实说「会被中止」"
-        assert "不会因此停下" not in appjs, "旧的「不会因此停下」文案应已删除"
+        assert "不会因此停下" not in appjs + _gallery_scripts("app"), "旧的「不会因此停下」文案应已删除"
         idx_html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(
             encoding="utf-8")
         assert "正在下载的任务会被中止" in idx_html, "按钮 title 也要改成「会被中止」"
@@ -10007,7 +10059,7 @@ def t118_fifo_order_and_task_progress() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------- C 静态检查 ----------
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("app-events")
     store_src = (PROJECT_ROOT / "db" / "store.py").read_text(encoding="utf-8")
     crawler_src = (PROJECT_ROOT / "core" / "crawler.py").read_text(encoding="utf-8")
     engine_src = (PROJECT_ROOT / "core" / "download_engine.py").read_text(encoding="utf-8")
@@ -10138,8 +10190,11 @@ def t119_ai_filter_and_backfill() -> None:
         "搜索接口必须把 ai_type 带给前端 (查询页靠它排除 AI 卡片)"
     assert "db.set_artwork_ai_type(aid" in _library_source("metadata"), \
         "补全循环必须无条件落 ai_type, 否则队列排不空"
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "ai: ''" in appjs and "p.set('ai', libFilters.ai || '')" in appjs, \
+    appjs = _search_scripts("online-search", "search-results", "search-feed")
+    libviewjs = (PROJECT_ROOT / "web" / "static" / "library/library-view.js").read_text(encoding="utf-8")
+    assert "ai: ''" in libviewjs, "图库筛选默认值应在 library-view.js"
+    libcatjs = (PROJECT_ROOT / "web" / "static" / "library/library-catalog.js").read_text(encoding="utf-8")
+    assert "p.set('ai', libFilters.ai || '')" in libcatjs, \
         "前端要把图库的 ai 筛选带进请求"
     # 查询页(🌐 网络查询): 排除 AI 作品卡片 —— 最重要的一项
     assert "function splitAiWorks" in appjs and "splitAiWorks(res.works)" in appjs, \
@@ -10301,11 +10356,11 @@ def t120_keyword_paging_and_lib_layout() -> None:
     assert "justify-content:flex-start" in css.split(".lib-action-toolbar {")[1].split("}")[0], "动作分组从左向右排列"
 
     # ---------- D3 顶部菜单: 滚轮统一滚主列表 + 展开区不再自己滚 ----------
-    mt = (PROJECT_ROOT / "web" / "static" / "management-toolbar.js").read_text(encoding="utf-8")
+    mt = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.js").read_text(encoding="utf-8")
     assert "extra.contains(e.target)" not in mt, \
         "鼠标停在筛选/按钮上滚轮不能被跳过, 否则列表滚不动"
     assert "inScrollableOverlay" in mt, "只允许候选浮层/下拉菜单拦滚轮"
-    mcss = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(encoding="utf-8")
+    mcss = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.css").read_text(encoding="utf-8")
     _extra_css = mcss.split(".management-extra {")[1].split("}")[0]
     assert "overflow-y" not in _extra_css and "max-height" not in _extra_css, \
         "展开区取消独立滚动条 (滚轮直接滚主列表)"
@@ -10315,9 +10370,9 @@ def t120_keyword_paging_and_lib_layout() -> None:
     assert html.index('id="wf-stats"') > html.index('class="management-selection"'), \
         "壁纸统计卡要移出吸顶工具栏"
     # 未选中时操作行整行收起
-    _appjs3 = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    _wjs3 = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
-    assert "selBox.hidden = n === 0" in _appjs3 and "wrap.hidden = n === 0" in _wjs3, \
+    _selection_js = (PROJECT_ROOT / "web" / "static" / "library/library-selection.js").read_text(encoding="utf-8")
+    _wjs3 = (PROJECT_ROOT / "web" / "static" / "wallpaper/wallpaper-selection.js").read_text(encoding="utf-8")
+    assert "selBox.hidden = n === 0" in _selection_js and "wrap.hidden = n === 0" in _wjs3, \
         "未选中时图库/壁纸的操作行要收起"
 
     # ---------- D4 DOM 嵌套: 结果列表必须在 .panel 内 ----------
@@ -10358,17 +10413,18 @@ def t120_keyword_paging_and_lib_layout() -> None:
             f"#{_ident} 必须在 .panel 内, 否则吸顶菜单的粘住范围只有工具栏高度"
 
     # ---------- D2 前端翻批接线 ----------
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = _search_scripts("search-results")
     assert "const KEYWORD_WORKS_PAGE = 24;" in appjs, "前端每批 24 条要和后端一致"
-    assert "function keywordPagerHtml" in appjs and "window.keywordWorksPage" in appjs, \
+    assert "function keywordPagerHtml" in appjs and "function keywordWorksPage" in appjs, \
         "关键字结果要有自己的翻批栏(不能借用作者那套 works_offset 语义)"
     assert "换一批 ›" in appjs, "按钮文案就是「换一批」"
     assert "keywordPagerHtml(res, all.length)" in appjs, \
         "翻批栏要按**过滤前**的条数算「本批第 x–y 件」, 否则隐藏 AI 后数字对不上"
-    assert "keywordWorksPage(-1)" in appjs and "keywordWorksPage(1)" in appjs, "上/下一批都要接线"
+    assert all(f'data-search-page="{n}"' in appjs for n in (-1, 1))
+    assert "keywordWorksPage(Number(button.dataset.searchPage))" in appjs
     # 关键字翻批要用「当初搜的那个词」重查, 不是拿作品ID/作者ID
     # (不能拿 "};" 当分隔符 —— 函数体里有 `searchCache[...] || {};`)
-    _kwbody = appjs.split("window.keywordWorksPage = async function")[1].split("await doSearch")[0]
+    _kwbody = appjs.split("async function keywordWorksPage(")[1].split("await doSearch")[0]
     assert "cached.q" in _kwbody, "关键字翻批要用原搜索词重查"
 
 
@@ -10575,9 +10631,9 @@ def t121_search_feed() -> None:
     assert "_feed_ai_types" in srv and "max_workers=6" in srv, \
         "并发补 AI 判定要有上限(避免触发风控)"
 
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = _search_scripts("online-search", "search-feed")
     assert "function loadFeed" in appjs and "function renderFeed" in appjs, "前端要有推荐区"
-    assert "window.setFeedKind" in appjs and "function paintFeedKind" in appjs, "两个来源要能切换"
+    assert "function setFeedKind" in appjs and "function paintFeedKind" in appjs, "两个来源要能切换"
     assert "feedNeedsAi" in appjs, \
         "排行榜的 AI 标记是按需联网补的, 必须记 flag, 否则拨开关时过滤不掉任何东西"
     assert "'/api/search/feed?kind='" in appjs, "要真的去请求推荐接口"
@@ -10721,7 +10777,7 @@ def t123_author_detail_from_keyword_and_srcauthor() -> None:
     from db.store import PixivDatabase
 
     # ---------- ① 前端: 卡片多一个「查看详情」+ 返回条 (静态护栏, 前端无离线 DOM 可跑) ----------
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _author_scripts("app", "works") + _search_scripts("search-results")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     # 关键词作者结果必须带 withDetail=true (第三个参数), 否则按钮根本不会渲染出来
@@ -10729,11 +10785,12 @@ def t123_author_detail_from_keyword_and_srcauthor() -> None:
         "关键词作者结果的卡片没挂「查看详情」"
     assert "res.related_authors.map(a => renderAuthorCard(a, true, true))" in js, \
         "关键词相关作者的卡片没挂「查看详情」"
-    assert "window.openAuthorDetail = function" in js and "window.backToKeywordResults = async function" in js
+    assert "function openAuthorDetail(" in js and "async function backToKeywordResults(" in js
     assert "html += authorBackBarHtml();" in js, "作者页没插返回条"
     assert ".back-bar {" in css, "返回条没有样式"
     # 返回点必须在新搜索/手动切子页/别处跳作者页时清掉, 否则会「返回」到一个早就没了的结果页
-    assert js.count("authorDetailBack = null;") >= 3, js.count("authorDetailBack = null;")
+    assert _search_scripts("online-search").count("authorWorks.clearBack();") == 2
+    assert "authorDetailBack = null;" in js.split("function jumpAuthor(")[1].split("function clearBack")[0]
     # 前端资源版本必须跟着改 (改了 app.js/style.css 却不换 v=, 用户浏览器会用旧缓存)
     _mjs = _re.search(r'app\.js\?v=([\w.\-]+)', html)
     _mss = _re.search(r'style\.css\?v=([\w.\-]+)', html)
@@ -10816,7 +10873,7 @@ def t124_artwork_big_tag_style() -> None:
     """
     import re as _re
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _search_scripts("search-results")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
 
     # ① 渲染点确实在 .artwork-big 里 (作品 ID 直查的结果卡)
@@ -10835,12 +10892,12 @@ def t124_artwork_big_tag_style() -> None:
     assert _re.search(fr'style\.css\?v={_EXPECTED_FRONTEND_VERSION}', html) and _re.search(fr'app\.js\?v={_EXPECTED_FRONTEND_VERSION}', html), \
         "改了前端资源却没升 v= 版本号"
     # ④ 设置页「版本与构建」只写版本事实, 不再挂解释性说明段落
-    #    
+    appjs = _gallery_scripts("app") + _search_scripts("runtime-diagnostics")
     assert 'id="settings-version"' in html, "版本信息容器没了"
     assert '怀疑「改了没生效」时先看这里' not in html, \
         "版本区不该再有解释性说明段落"
-    assert '服务端登记' not in js, "版本信息里不该再拼「（服务端登记：…）」这类解释文字"
-    assert "(m ? m[1] : '').split('-')[0]" in js, \
+    assert '服务端登记' not in appjs, "版本信息里不该再拼「（服务端登记：…）」这类解释文字"
+    assert "(m ? m[1] : '').split('-')[0]" in appjs, \
         "前端资源版本只显示手写标签(不要把那串 mtime 指纹摆给人看)"
 
 
@@ -10966,35 +11023,38 @@ def t126_combo_silent_sync_and_pid_author_detail() -> None:
        + 返回点记来源(kind), 返回条按来源分文案。
     """
     import re as _re
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("app-navigation")
+    libviewjs = (PROJECT_ROOT / "web" / "static" / "library/library-view.js").read_text(encoding="utf-8")
 
     # ---------- ① 不再用假 input 事件做「静默同步」 ----------
     assert "input._clearSync = sync;" in js, \
         "attachInputClear 要把 sync 挂到元素上, 外部才能静默刷新小叉叉"
-    _m = _re.search(r"window\.libFilterByAuthor = function[\s\S]*?\n\};", js)
-    assert _m, "找不到 libFilterByAuthor"
-    _body = _m.group(0)
+    _body = libviewjs.split("function libFilterByAuthor(", 1)[1].split(
+        "function libFilterByAuthors(", 1)[0]
+    assert _body.strip(), "找不到 libFilterByAuthor"
     assert "dispatchEvent" not in _body, \
         "libFilterByAuthor 又在派发假事件了 —— input 事件会展开下拉面板(必须避免的 bug)"
     assert "comboTag.clear()" in _body and "comboAuthor.setByValue(" in _body, \
         "清标签/回填作者要走 combo 自己的方法(它们不触发面板展开)"
     assert "_clearSync()" in _body, "小叉叉状态要静默刷新"
     # combo 的两个新方法
-    assert "setByValue(value, fallbackLabel) {" in js
-    assert "clear() { pickedValue = ''; pickedLabel = ''; input.value = ''; }" in js
+    assert "setByValue(value, fallbackLabel) {" in libviewjs
+    assert "clear() { pickedValue = ''; pickedLabel = ''; input.value = ''; }" in libviewjs
     # 这条护栏的前提: input 事件仍然是面板展开触发器
-    assert "input.addEventListener('input', () => render(true));" in js, \
+    assert "input.addEventListener('input', () => render(true));" in libviewjs, \
         "makeCombo 的 input 展开行为变了, 这条护栏的前提需要重新评估"
 
     # ---------- ② pid 直查的作者卡带「📄 查看详情」 ----------
-    assert "if (res.author) html += renderAuthorCard(res.author, true, true);" in js, \
+    assert "if (res.author) html += renderAuthorCard(res.author, true, true);" in _search_scripts("search-results"), \
         "按作品 ID 直查的作者卡没挂「📄 查看详情」"
-    assert "kind: prevRes.artwork ? 'artwork' : 'keyword'," in js, \
+    works = _author_scripts("works")
+    assert "kind: prevRes.artwork ? 'artwork' : 'keyword'," in works, \
         "返回点没记来源 → 返回条文案会串"
-    assert "isWork ? '‹ 返回作品结果' : '‹ 返回关键词结果'" in js
-    assert "作品 #${esc(b.q)} 的作者" in js
-    # 返回函数名不能改 (T123 断言依赖, HTML 里的 onclick 也写死了它)
-    assert "window.backToKeywordResults = async function" in js
+    assert "isWork ? '‹ 返回作品结果' : '‹ 返回关键词结果'" in works
+    assert "作品 #${esc(b.q)} 的作者" in works
+    # 返回按钮必须接到作者作品模块的委托处理。
+    assert "async function backToKeywordResults(" in works
+    assert 'data-aw-action="backToKeywordResults"' in works
 
 
 def t127_wallpaper_current_trace() -> None:
@@ -11338,23 +11398,23 @@ def t127_wallpaper_current_trace() -> None:
 
         # ---------- ⑫ 前端接线静态护栏 (离线) ----------
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-desktop", "wallpaper-duplicates")
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
-        assert 'id="wall-card"' in html and 'onclick="wallRefresh()"' in html, "壁纸面板没接上"
-        assert 'onclick="wallFold()"' in html, "壁纸面板缺收起按钮"
+        assert 'id="wall-card"' in html and 'id="wall-refresh"' in html, "壁纸面板没接上"
+        assert 'id="wall-fold"' in html, "壁纸面板缺收起按钮"
         assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html, \
             "改了前端(壁纸面板)必须升 ?v= 防旧缓存"
-        assert "window.wallRefresh = wallRefresh;" in js
+        assert "$('#wall-refresh').addEventListener('click', () => wallRefresh())" in js
         # 壁纸卡标题: 程序拼出来的标题(「来源夹 / 文件名」)不算真标题 —— 否则 AI 那句永远轮不到
         # 显示 (改了提示词标题却不变)。与 utils/widget_window.py 的
         # _machine_title 同一条口径, 两边都要在。
         assert "function machineTitle(t, fname)" in js and "function wallTitle(a, d)" in js, \
             "壁纸卡标题没走「真标题优先、程序拼的让位」这条口径"
         assert "esc(wallTitle(a, d))" in js, "壁纸卡标题没接上 wallTitle"
-        assert "window.wallAct = wallAct;" in js
-        assert "window.wallPreview = wallPreview;" in js
+        assert "$('#wall-next').addEventListener('click', () => wallAct('next'))" in js
+        assert "case 'preview': return wallPreview()" in js
         assert "function wallWatch()" in js and "function renderWallCard(d)" in js
-        assert "else if (name === 'wallpapers') { wallFilesEnter(); wallWatch(); }" in js, \
+        assert "wallpapers: () => { wallpaperAdmin.wallFilesEnter(); wallWatch(); }" in js, \
             "切到壁纸管理页必须启动壁纸轮询"
         assert "wall-card" in css and ".wall-badge.ok" in css, "壁纸面板样式缺失"
         # 当前壁纸卡已从图库页移到壁纸管理页, 「清理副本」改到壁纸工具栏
@@ -11362,7 +11422,7 @@ def t127_wallpaper_current_trace() -> None:
         wf_sec = html.split('id="tab-wallpapers"')[1].split('id="tab-stats"')[0]
         assert 'id="wall-card"' not in lib_sec, "图库页不应再有当前壁纸卡"
         assert 'id="wall-card"' in wf_sec, "当前壁纸卡应在壁纸管理页"
-        assert 'onclick="wallDupesOpen()"' in wf_sec, "清理副本入口应在壁纸管理工具栏"
+        assert 'id="wf-dupes-open"' in wf_sec, "清理副本入口应在壁纸管理工具栏"
         # 原图对比 + 设置来源: 一张原图可以派生多个壁纸, 比较基准必须是原图而非「最高清页」
         assert "function wallSourceText(d)" in js and "d.source_page" in js, "缺少原图对比"
         assert "库内最高清的一页" not in js, "应改为原图对比"
@@ -11885,11 +11945,11 @@ def t131_launcher_config_switches():
 
     # ---------- ⑥ 前端接线静态护栏 ----------
     html = (Path(PROJECT_ROOT) / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (Path(PROJECT_ROOT) / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (Path(PROJECT_ROOT) / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("system-settings", "storage-paths") + _search_scripts("app-lifecycle", "app-events") + _search_scripts("wallpaper-desktop", "wallpaper-duplicates")
     assert 'id="launcher-switches"' in html, "设置页缺「启动与托盘」开关组"
     for k in ucfg.LAUNCHER_DEFAULTS:
         assert f'data-k="{k}"' in html, f"设置页缺开关 {k}"
-    assert "function loadPixivActions()" in js and "function loadLauncher()" in js
+    assert "function loadPixivActions()" in _search_scripts("pixiv-account") and "function loadLauncher()" in js
     assert "function paintLauncher()" in js
     # 切到设置页必须把各卡片的开关/状态都读一遍 (启动器 · 壁纸夹 · 壁纸文案 AI)。
     for _call in ("loadLauncher()", "loadWallDir()", "loadAiText()"):
@@ -12410,7 +12470,7 @@ def t131_launcher_config_switches():
     _fd_src = (Path(PROJECT_ROOT) / "utils" / "folder_dialog.py").read_text(encoding="utf-8")
     assert 'onclick="saveWallDir()"' not in html and 'onclick="loadWallDir()"' not in html, \
         "壁纸夹还留着「保存 / 读取」两个按钮 (合成一个)"
-    assert 'onclick="pickWallDir()"' in html, "壁纸夹没有「选择文件夹」按钮"
+    assert 'id="wall-dir-pick"' in html and """$('#wall-dir-pick').addEventListener('click', pickWallDir)""" in js, "壁纸夹没有「选择文件夹」按钮接线"
     assert "function saveWallDir" not in js, "saveWallDir 是死代码了, 该删掉"
     assert "readonly" in html.split('id="wall-dir-input"', 1)[1][:200], \
         "目录输入框该是只读的 (目录只能由系统对话框选, 手打路径 = 又变成填表单)"
@@ -12516,7 +12576,7 @@ def t131_launcher_config_switches():
     assert '"saved": True' in _pick_src or "'saved': True" in _pick_src, \
         "选中后要回报 saved, 前端才知道是真选了而不是取消"
     # 前端必须**显式**判 r.ok —— api() 在非 2xx 且能解析 JSON 时是不抛的, 会把错误体当结果
-    _pick_js = js.split("async function pickWallDir(", 1)[1].split("\n}", 1)[0]
+    _pick_js = js.split("async function pickWallDir(", 1)[1].split("\n    }", 1)[0]
     assert "r.ok !== true" in _pick_js, "pickWallDir 没显式判 HTTP 状态 (错误体会被当「取消」)"
 
     # (m-2) 桌面判定: 命中自己时要**往下找**真正压在光标下的窗口, 不能「自证」成自己
@@ -13105,7 +13165,7 @@ def t132_ai_text_pipeline() -> None:
         assert _ww.mood_line(None, None) == ""
         _wdesk_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
         assert 'info["ai"] = texts_for(info' in _wdesk_src, "轮询接口没附上 AI 文案"
-        js = (_Path(PROJECT_ROOT) / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (_Path(PROJECT_ROOT) / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("ai-settings")
         html = (_Path(PROJECT_ROOT) / "web" / "static" / "index.html").read_text(encoding="utf-8")
         for _need in ("loadAiText()", "runAiText", "testAiText", "'/api/ai'",
                       "'/api/ai/run'", "'/api/ai/test'", "function aiFormBody()"):
@@ -13452,7 +13512,7 @@ def t133_wallpaper_lib_generate() -> None:
         part_db.close()
 
         # 接线: 设置页那颗按钮 + 共用进度 + 轮询
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-library")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
         for _need in ("loadWallLib()", "runWallLib", "wallLibPaint", "wallLibTimer",
@@ -13678,8 +13738,7 @@ def t134_launcher_hotapply_and_paths() -> None:
         assert set(j["sizes"]) == {"db", "thumbs", "temp", "feature_db", "img"}, j["sizes"]
 
         # ---------- ⑥ 前端接线 ----------
-        wall_js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("storage-paths", "temp-cleanup", "system-settings")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         for _need in ("loadPaths()", "function paintPaths(", "function pickPathDir(",
                       "function clearPathDir(", "function cleanTempDir(",
@@ -13691,7 +13750,7 @@ def t134_launcher_hotapply_and_paths() -> None:
             assert _id in html, f"设置页少了 {_id}"
         # 壁纸夹路径必须在「📁 路径」卡片里
         _card = html.split('<h3>📁 路径</h3>', 1)[1].split('</div>\n        <div class="card mini">', 1)[0]
-        assert 'id="wall-dir-input"' in _card and 'onclick="pickWallDir()"' in _card, \
+        assert 'id="wall-dir-input"' in _card and 'id="wall-dir-pick"' in _card, \
             "壁纸夹没搬进「📁 路径」卡片"
         # 「🚀 启动与托盘」不属于「桌面与壁纸」组 —— 它跟壁纸无关, 属程序生命周期
         _dsk = html.split('<h4>桌面与壁纸</h4>', 1)[1].split('<h4>浏览与下载</h4>', 1)[0]
@@ -13848,7 +13907,7 @@ def t136_page_download_engine_and_frontend() -> None:
     from core.download_engine import _only_pages_of
     eng = (PROJECT_ROOT / "core" / "download_engine.py").read_text(encoding="utf-8")
     craw = (PROJECT_ROOT / "core" / "crawler.py").read_text(encoding="utf-8")
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("lightbox-zoom", "lightbox-local", "lightbox-remote")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
 
     # ---------- ① 纯函数 ----------
@@ -13883,19 +13942,21 @@ def t136_page_download_engine_and_frontend() -> None:
         cart_py[:0]
 
     # ---------- ④ 前端远程大图 ----------
-    assert "window.openRemoteLightbox = async function" in js, "缺远程大图弹窗"
+    assert "window.openRemoteLightbox = openRemoteLightbox;" in js and "async function openRemoteLightbox(card)" in js, "缺远程大图弹窗"
     for _need in ("lb-remote-strip", "🖼️ 显示原图", "⬇ 下载该页", "⬇ 下载选中页",
                   "lb-remote-src", "🔗 原网页", "'/api/artwork/'", "lb-remote-all"):
         assert _need in js, f"前端少了 {_need}"
-    assert "'pages': nums" not in js and "pages: nums" in js, "页号要随请求带上"
+    cart = (PROJECT_ROOT / "web" / "static" / "download/shopping-cart.js").read_text(encoding="utf-8")
+    assert "shoppingCart.addPages(" in js and "'pages': nums" not in cart and "pages: nums" in cart, "页号要随请求带上"
     # 查询页卡片点击**不许**再开原站新标签页 (否则「又弹大图又开标签页」)
-    _clk = js.split("搜索页作品卡点击")[1].split("$$('.tab')")[0]
-    assert "window.openRemoteLightbox(card)" in _clk
+    _clk = _search_scripts("search-results").split("搜索页作品卡点击")[1]
+    assert "openRemoteLightbox(card)" in _clk and "window.openRemoteLightbox(card)" in js
     assert "window.open(url" not in _clk and "window.open(url," not in _clk, _clk
     # 卡片带上作品 ID (大图弹窗靠它取页)
-    assert 'data-aid="${esc(w.artwork_id)}"' in js, "卡片少了 data-aid"
+    cards = (PROJECT_ROOT / "web" / "static" / "common/work-cards.js").read_text(encoding="utf-8")
+    assert 'data-aid="${esc(w.artwork_id)}"' in cards, "卡片少了 data-aid"
     # R18 安全模式: 远程低清与缩略图都必须先过打码这一关
-    assert "safemode && isR18 && !pg._reveal" in js, "远程大图没走安全模式占位"
+    assert "getSafemode() && isR18 && !pg._reveal" in js, "远程大图没走安全模式占位"
     # 翻页加载态 (2026-12-05): 换页先撤下上一张, 转圈 + 页码, 失败可重试
     assert "lb-loading-text" in js and "lb-retry" in js and "页加载失败" in js, \
         "远程大图缺翻页加载/失败重试"
@@ -14146,9 +14207,9 @@ def t137_wallpaper_index_and_admin_page() -> None:
         assert "crop_manual.jpg" not in [x["name"] for x in j["items"]], j["items"]
 
         # ---------- ⑥ 前端接线 ----------
-        wall_js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
+        wall_js = _search_scripts("wallpaper-toolbar", "wallpaper-catalog")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-scan", "wallpaper-crop") + _search_scripts("lightbox-local")
         css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
         _i_lib = html.index('data-tab="library"')
         _i_auth = html.index('data-tab="authors"')
@@ -14161,9 +14222,9 @@ def t137_wallpaper_index_and_admin_page() -> None:
         assert "tab-subtle" in html and ".tab.tab-subtle" in css, "回收站要弱化样式"
         assert 'aria-label="回收站"' in html and 'data-tab="trash">回收站' not in html, \
             "回收站页签只留图标 (文案在 title/aria-label 里)"
-        assert 'id="tab-wallpapers"' in html and 'onclick="wallFilesScan(false)"' in html
+        assert 'id="tab-wallpapers"' in html and 'id="wf-scan-btn"' in html
         assert "function wallFilesEnter()" in wall_js and "function wallFilesCard(f)" in wall_js
-        assert "else if (name === 'wallpapers') { wallFilesEnter(); wallWatch(); }" in js
+        assert "wallpapers: () => { wallpaperAdmin.wallFilesEnter(); wallWatch(); }" in js
         assert "lightbox-wall" in js and ".lightbox-wall" in css, \
             "设为壁纸要跟 ‹ › 同款圆形按钮, 不许挤在信息行里"
         assert "safeThumb(f.thumb, f)" in wall_js, \
@@ -14275,12 +14336,12 @@ def t144_mobile_tunnel() -> None:
 
     # ⑤ 入口: 设置页卡片 + 托盘菜单 (T128 已覆盖菜单纯函数)
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("remote-access")
     assert 'id="tunnel-toggle"' in html and "手机访问" in html
     assert 'id="tunnel-pin"' in html, "没有设置访问密码的输入框, 普通用户开不了"
     assert all(k in js for k in ("loadTunnel", "toggleTunnel", "saveTunnelPin",
                                  "copyTunnelUrl", "_tunnelErrText"))
-    tail = js.split("else if (name === 'settings')")[1][:600]
+    tail = js.split("settings: () => {")[1][:600]
     assert "loadTunnel()" in tail, "切到设置页没加载手机访问状态"
 
 
@@ -14294,7 +14355,7 @@ def t145_mobile_layout() -> None:
       ④ 所有这些规则只在 `max-width: 760px` 内，桌面布局零变化。
     """
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("lightbox-zoom", "lightbox-local", "lightbox-remote") + _search_scripts("app-navigation")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
 
     # ① 结构: 底部导航 + 更多面板
@@ -14499,16 +14560,19 @@ def t147_custom_author_save() -> None:
 
             # ④ 前端：下拉带 data-id，保存时优先用点选的身份
             js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-            assert 'data-id="${esc(a.author_id)}"' in js, "作者下拉没带 author_id"
-            assert "input.dataset.authorId = id" in js, "点选后没记住作者身份"
-            assert "function resolveAuthorInput(text, pickedId)" in js and \
-                "if (pickedId) return { author_id: String(pickedId) };" in js, \
-                "保存时没有优先使用点选的作者 ID"
-            assert js.count("dataset.authorId") >= 3, "编辑/批量保存都要带选中身份"
+            editjs = (PROJECT_ROOT / "web" / "static" / "library/library-edit.js").read_text(encoding="utf-8")
+            batchjs = (PROJECT_ROOT / "web" / "static" / "library/library-batch.js").read_text(encoding="utf-8")
+            assert 'data-id="${esc(a.author_id)}"' in editjs, "作者下拉没带 author_id (library-edit.js)"
+            assert "input.dataset.authorId = id" in editjs, "点选后没记住作者身份 (library-edit.js)"
+            assert "function resolveAuthorInput(text, pickedId)" in editjs and \
+                "if (pickedId) return { author_id: String(pickedId) };" in editjs, \
+                "保存时没有优先使用点选的作者 ID (library-edit.js)"
+            assert editjs.count("dataset.authorId") >= 2 and "dataset.authorId" in batchjs, \
+                "编辑/批量保存都要带选中身份"
             for token in ("BATCH_PLACE_LABELS", "renderBatchPlacementResult",
                           "batchPlacementRetry", "retry_placement",
                           "be-place-list"):
-                assert token in js, f"批量改作者缺少归位结果接线: {token}"
+                assert token in batchjs, f"批量改作者缺少归位结果接线(library-batch.js): {token}"
             srv = _library_source("server", "edit")
             # server 侧只需保留兼容别名；实现体已迁到 library_author_moves.py
             for token in ("_batch_author_place",):
@@ -14603,7 +14667,7 @@ def t148_author_merge_on_change() -> None:
             assert r.status_code == 400, (r.status_code, r.get_json())
 
             # ④ 前端：同名发现 + 确认弹窗 + merge_author_id 接线
-            js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            js = (PROJECT_ROOT / "web" / "static" / "library/library-edit.js").read_text(encoding="utf-8")
             for token in ("sameNameLocalAuthor", "askAuthorMerge", "confirmAuthorMerge",
                           "merge_author_id", "只改这张，不合并"):
                 assert token in js, f"前端缺少合并流程: {token}"
@@ -14682,10 +14746,11 @@ def t149_author_conflict_guard() -> None:
 
             # ⑤ 前端：冲突弹窗接线 + 手打名字不再前端自动匹配
             js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            editjs = (PROJECT_ROOT / "web" / "static" / "library/library-edit.js").read_text(encoding="utf-8")
             for token in ("askAuthorConflict", "pickAuthorConflict",
                           "force_new_author", "status === 'conflict'"):
-                assert token in js, f"前端缺少源头查重接线: {token}"
-            _fn = js.split("function resolveAuthorInput", 1)[1].split("\n}", 1)[0]
+                assert token in editjs, f"前端缺少源头查重接线(library-edit.js): {token}"
+            _fn = editjs.split("function resolveAuthorInput", 1)[1].split("\n    }", 1)[0]
             assert "facetData.authors.find" not in _fn, \
                 "手打名字不应再按名字自动匹配（同名要交给后端查重）"
         finally:
@@ -14768,8 +14833,8 @@ def t150_author_duplicate_view() -> None:
 
             # ⑤ 页面接线
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-            js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-            assert 'id="authors-dupes-btn"' in html and "openAuthorDuplicates()" in html, \
+            js = _author_scripts("management")
+            assert 'id="authors-dupes-btn"' in html and 'data-au-action="openAuthorDuplicates"' in html, \
                 "作者页缺少「重复作者」入口"
             for token in ("openAuthorDuplicates", "mergeAuthorGroup", "author-merge"):
                 assert token in js, f"前端缺少重复作者接线: {token}"
@@ -15026,8 +15091,7 @@ def t153_wallpaper_usage() -> None:
             assert "library_entries" not in jc, jc.keys()
 
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-            js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
-                encoding="utf-8")
+            js = _wallpaper_scripts()
             _wdesk_src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_desktop.py").read_text(encoding="utf-8")
             src = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
             assert "record_wallpaper_usage" in _wdesk_src, "设置壁纸没有登记使用记录"
@@ -15038,7 +15102,7 @@ def t153_wallpaper_usage() -> None:
                 "壁纸管理页不再显示「最近设置」"
             assert "/api/wallpaper/usage" in _wdesk_src, "使用记录接口保留（数据仍登记）"
             assert "deep=False, page_num=page_used" in _wdesk_src, "设置壁纸不应再跑 ORB 深查"
-            appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            appjs = _search_scripts("wallpaper-crop")
             assert "const full = Math.abs(b.x)" in appjs and "crop = full ? null" in appjs, \
                 "没动裁剪框时不应生成裁剪副本"
             assert "cx <= 0.001 and cy <= 0.001" in _wdesk_src, "后端也要兜住整图裁剪"
@@ -15183,7 +15247,7 @@ def t157_tag_category_api() -> None:
             assert client.delete("/api/tags/categories/uncategorized").status_code == 400
 
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-            js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            js = (PROJECT_ROOT / "web" / "static" / "library/tag-manager.js").read_text(encoding="utf-8")
             css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
             assert 'id="lib-tagcat-manage"' in html
             for fn in ("openTagCategoryManager", "tagwsRefresh", "tagwsRenderList",
@@ -15407,7 +15471,7 @@ def t158_tag_workspace() -> None:
 
             # 前端接线与版本串
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-            js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            js = (PROJECT_ROOT / "web" / "static" / "library/tag-manager.js").read_text(encoding="utf-8")
             css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
             assert 'id="lib-tagcat-manage"' in html and "标签管理" in html
             for fn in ("openTagCategoryManager", "tagwsRefresh", "tagwsRenderList",
@@ -15523,10 +15587,13 @@ def t159_library_tag_category_filter() -> None:
 
             html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
             js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+            libviewjs = (PROJECT_ROOT / "web" / "static" / "library/library-view.js").read_text(encoding="utf-8")
             assert 'id="lib-f-tagcat"' in html and "标签类别: 全部" in html
-            for token in ("tagCategory", "tag_category", "renderTagCatSelect",
+            for token in ("tagCategory", "renderTagCatSelect",
                           "#lib-f-tagcat"):
-                assert token in js, f"前端缺 {token}"
+                assert token in libviewjs, f"前端缺 {token}"
+            libcatjs = (PROJECT_ROOT / "web" / "static" / "library/library-catalog.js").read_text(encoding="utf-8")
+            assert "p.set('tag_category', libFilters.tagCategory || '')" in libcatjs
             assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
         finally:
             upaths.user_data = orig_ud
@@ -15609,6 +15676,7 @@ def t161_gallery_filter_layout() -> None:
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    libviewjs = (PROJECT_ROOT / "web" / "static" / "library/library-view.js").read_text(encoding="utf-8")
 
     assert 'class="field-row lib-filters gf-toolbar" id="lib-filters"' in html
     for token in ("gf-band-search", "gf-band-facets", "lib-more-filters",
@@ -15635,9 +15703,9 @@ def t161_gallery_filter_layout() -> None:
 
     for token in ("initGalleryFilterLayout", "syncLibOrderButton",
                   "gfCollapseMoreFilters", "activeFilterCount"):
-        assert token in js, f"前端缺 {token}"
-    assert "libFilters.order = libFilters.order === 'desc' ? 'asc' : 'desc'" in js
-    assert "r18: '0'" in js, "重置默认值应回到非 R18"
+        assert token in libviewjs, f"前端缺 {token}"
+    assert "libFilters.order = libFilters.order === 'desc' ? 'asc' : 'desc'" in libviewjs
+    assert "r18: '0'" in libviewjs, "重置默认值应回到非 R18"
     assert f"style.css?v={_EXPECTED_FRONTEND_VERSION}" in html and f"app.js?v={_EXPECTED_FRONTEND_VERSION}" in html
 
 
@@ -15648,23 +15716,23 @@ def t162_health_detail_and_tray_folder() -> None:
     ② 明细里的路径可直接在资源管理器打开；空目录/缺失明细带清理按钮；
     ③ 托盘「打开当前壁纸文件夹」表述明确，并新增「打开图库文件夹」。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('sync')
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     tray_src = (PROJECT_ROOT / "utils" / "tray.py").read_text(encoding="utf-8")
     srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
 
     for kind in ("missing", "empty", "corrupt"):
-        assert f"showLibHealthDetail('{kind}')" in js, f"徽标点击缺 {kind}"
-    assert "window.showLibHealthDetail" in js
-    assert "window.openHealthPath" in js
+        assert f'data-sync-action="showLibHealthDetail" data-value="{kind}"'  in js, f"徽标点击缺 {kind}"
+    assert "function showLibHealthDetail" in js
+    assert "function openHealthPath" in js
     assert "'/api/library/open-folder'" in js
     assert "lib-health-detail" in js and ".lib-health-detail" in css
     assert "lib-sync-clickable" in js and ".lib-sync-clickable" in css
     assert "showSelfCheckReport()" in js, "体检汇总也应可点开明细"
     # 空目录清理统一走整理预览; 旧的递归直删接口已下线
-    assert "openTidyPreview()" in js and "cleanMissing()" in js
-    assert 'onclick="openTidyPreview()">🧹 打开整理预览' in js, "健康明细/体检入口应打开整理预览"
+    assert "openTidyPreview()" in js and "openMissingCleanup()" in js
+    assert 'data-sync-action="openTidyPreview">🧹 打开整理预览' in js, "健康明细/体检入口应打开整理预览"
     assert "cleanEmptyDirs" not in js
     assert "/api/library/clean-empty-dirs" not in js
     assert "/api/library/clean-empty-dirs" not in srv
@@ -16082,11 +16150,11 @@ def t165_backup_compare_safemode() -> None:
             ws.load_config = orig_load
             upaths.user_data = orig_ud
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "library/backup-center.js").read_text(encoding="utf-8")
     i = js.index("function compareBackup(it)")
     body = js[i:i + 1800]
     assert "safeThumb(" in body and "backup-img" in body and "/api/local-img" in body
-    assert "allow-raw-img" not in js
+    assert "allow-raw-img" not in js and "allow-raw-img" not in _gallery_scripts("app")
     srv = _library_source("backup_versions")
     assert "_backup_rating" in srv and "owner_known" in srv
     assert "def _safemode_on" not in srv, "安全模式开关已迁出 server.py"
@@ -16099,7 +16167,9 @@ def t166_smart_refresh_front_background() -> None:
     前台只重拉当前视图/计数, 不等待全量磁盘同步; 后台按 lastAction 定向核对作品/作者,
     无明确范围时做磁盘索引同步; 同范围复用在途任务, 结果/失败重试/整理入口在状态条可见。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    smart = (PROJECT_ROOT / "web" / "static" / "system/smart-refresh.js").read_text(encoding="utf-8")
+    assert "openTidyPreview()" in _gallery_scripts("app")
+    js = (PROJECT_ROOT / "web" / "static" / "system/refresh-jobs.js").read_text(encoding="utf-8")
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
 
@@ -16109,14 +16179,14 @@ def t166_smart_refresh_front_background() -> None:
                   "function renderRefreshStatus", "rs-stage", "rs-count",
                   "async function runRefreshJob",
                   "running.render(true);",
-                  "window.retryRefreshJob", "async function _refreshTidyHint",
-                  "openTidyPreview()", "REFRESH_STATUS_DELAY",
+                  "function retryRefreshJob", "await _refreshTidyHint(act, result)",
+                  'data-refresh-action="retry"', "REFRESH_STATUS_DELAY",
                   "REFRESH_DONE_HIDE", "job.total = ids.length + 1",
                   "ids: [id]", "ids: failedIds", "_refreshActiveKey",
                   "_refreshActiveKey !== job.key",
                   "const others = Array.from(_refreshJobs.keys())",
                   "已新增 ${nDone} 张 · 重新关联 ${nRel} 张",
-                  "apiErr(result)", "_refreshRetries = new Map()",
+                  "librarySync.syncError(result)", "_refreshRetries = new Map()",
                   "renderRetryStatus", "cycleRefreshRetry",
                   "_refreshRetryAction", "write_skipped", "部分同步未完成",
                   "forceActive", "blockedByFailure"):
@@ -16126,8 +16196,8 @@ def t166_smart_refresh_front_background() -> None:
                   "safe-area-inset-bottom"):
         assert token in css, f"缺少进度动画/窄屏样式 {token}"
 
-    i = js.index("window.smartRefresh = async function ()")
-    body = js[i:js.index("(function wireSmartRefresh", i)]
+    i = smart.index("async function smartRefresh()")
+    body = smart[i:smart.index("function bind()", i)]
     assert "libSync(" not in body, "前台刷新不得等待全量磁盘同步"
     assert "loadLibrary({ resetPage: false, force: true })" in body, \
         "前台要保留页码/筛选/勾选地重拉当前视图"
@@ -16136,10 +16206,15 @@ def t166_smart_refresh_front_background() -> None:
     assert "正在更新页面" in body, "点击要立即给按钮反馈"
 
     j = js.index("async function runRefreshJob")
-    rb = js[j:js.index("window.runRefreshJob = runRefreshJob")]
-    assert "'/api/library/refresh-scope'" in rb and "'/api/library/sync'" in rb
+    rb = js[j:js.index("function retryRefreshJob", j)]
+    sync = _gallery_scripts("sync")
+    assert "'/api/library/refresh-scope'" in rb and "await librarySync.requestDiskSync()" in rb
+    assert "'/api/library/sync'" in sync and "apiErr(h)" in sync and "h.write_skipped" in sync
+    assert "async function _refreshTidyHint" in _gallery_scripts("tidy")
     assert "refreshAfterJob(act)" in rb, "后台完成要补刷受影响数据"
-    assert "openTidyPreview()" in rb, "发现待整理时要给整理预览入口"
+    assert 'data-tidy-action="openTidyPreview"' in rb, "发现待整理时要给整理预览入口"
+    assert "fast && !issueSync && !tidyN" in rb, \
+        "含缺失或整理项的短同步也要保留结果入口"
     assert "job.doneCount" in rb and "Math.round((opts.done || 0) / opts.total * 100)" in js, \
         "进度条必须由真实完成数驱动"
     assert "setTimeout(() => job.render(true), REFRESH_STATUS_DELAY)" in rb, \
@@ -16394,7 +16469,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('sync', 'missing')
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     assert "同步磁盘索引" in html and _EXPECTED_FRONTEND_VERSION in html
@@ -16408,7 +16483,7 @@ def t168_sync_disk_root_scan_pending_clean() -> None:
     i = js.index("$('#lib-sync-btn').addEventListener")
     assert "manualSyncDisk()" in js[i:i + 200], "手动同步要复用后台进度条"
     j0 = js.index("async function libSync")
-    body = js[j0:js.index("// 📁 把本地图片导入图库", j0)]
+    body = js[j0:js.index("const HEALTH_OK_SHOW_MS", j0)]
     assert "clean-missing" not in body and "cleanMissing" not in body, \
         "周期轮询/普通同步不得触发缺失清理"
 
@@ -16811,7 +16886,7 @@ def t169_png_ingest_normalization() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('import')
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert _EXPECTED_FRONTEND_VERSION in html
     for token in ("转为 PNG", "已复用 <b>${nReused}</b> 张", "待确认 <b>${nPending}</b> 张",
@@ -18012,7 +18087,7 @@ def t172_page_jpg_convert_preview_and_switch() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('jpg')
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert _EXPECTED_FRONTEND_VERSION in html
     for token in ("openJpgConvert", "applyJpgConvert", "retryJpgRecycle",
@@ -18383,7 +18458,7 @@ def t173_page_jpg_convert_safety() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('jpg')
     for token in ("preview_id", "stale_preview", "source_changed",
                   "registration_changed", "reqSeq", "_jpgPreviewReset",
                   "cancelJpgConvert", "lb-recycle-btn", "static_png",
@@ -18704,7 +18779,7 @@ def t174_normalize_pending_preview_and_apply() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('sync', 'normalize')
     for token in ("normalize_pending", "openNormalizePreview", "applyNormalizePending",
                   "norm-recycle-old", "可转为 PNG", "同页冲突", "预览并转为 PNG"):
         assert token in js, f"缺少前端 4B-3 接线 {token}"
@@ -18998,7 +19073,7 @@ def t175_normalize_pending_safety() -> None:
             ws._reconcile_state["rep"] = None
             ws._reconcile_state["ts"] = 0.0
 
-    js_src = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js_src = _gallery_scripts('normalize')
     for token in ("PNG 已入库，旧 JPG 仍保留", "旧文件仍占用磁盘",
                   "recycle_failed", "recycle_skipped"):
         assert token in js_src, f"缺少前端返修文案 {token}"
@@ -19017,9 +19092,7 @@ def t175_normalize_pending_safety() -> None:
     # 用合成结果走真实前端结果渲染: 部分失败 / 全部成功 / 主动保留旧文件
     node = _shutil.which("node")
     if node:
-        start = js_src.index("function normalizeApplyShowResult(")
-        end = js_src.index("// 手动入口", start)
-        fn_src = js_src[start:end].rstrip()
+        fn_src = js_src
         harness = r"""
 const fs = require('fs');
 const fnSrc = fs.readFileSync(process.argv[2], 'utf8');
@@ -19031,7 +19104,11 @@ const openLibModal = (title, html) => calls.modal.push({title: title, html: html
 const closeLibModal = () => { calls.closed += 1; };
 const toast = (msg) => calls.toast.push(msg);
 const opClaimModal = noop;
-eval(fnSrc);
+const window = {};
+new Function('window', fnSrc)(window);
+const { normalizeApplyShowResult } = window.VixiqLibraryNormalize.create({
+  esc, openLibModal, closeLibModal, toast, opClaimModal,
+});
 normalizeApplyShowResult(payload.response, false);
 process.stdout.write(JSON.stringify(calls));
 """
@@ -19310,7 +19387,7 @@ def t176_check_readonly_and_grouped_report() -> None:
                                    last_run=None, journal_key=None)
             ws._self_check_state["result"] = None
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('check', 'sync')
     for token in ("🔍 检查全部", "inspect: true", "checkStatusInfo",
                   "checkStatusLineHtml", "尚未检查", "正在检查", "未发现异常",
                   "有待处理项", "检查未完成", "⚠ 缺失", "💥 损坏",
@@ -19319,7 +19396,7 @@ def t176_check_readonly_and_grouped_report() -> None:
         assert token in js, f"缺少第 5 项前端接线 {token}"
     assert "全部跑一遍" not in js, "「全部跑一遍」应改为「检查全部」"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "startLibraryCheck()" in html and "🔍 检查全部" in html, \
+    assert 'data-check-action="startLibraryCheck"' in html and "🔍 检查全部" in html, \
         "设置页主按钮应改为「检查全部」"
     srv = _library_source("check", "check_state", "check_steps", "check_report")
     for token in ("_ck_step_inspect", "write=False", "check_status",
@@ -19612,7 +19689,7 @@ def t177_check_status_and_scope_safety() -> None:
             _reset()
 
     # 前端/服务端接线 (静态)
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts("check")
     for token in ("检查未完成", "failed_at", "st.error", "scan_incomplete",
                   "openCheckItems", "查看全部", "metadata_missing_total"):
         assert token in js, f"缺少第 5 项返修前端接线 {token}"
@@ -20363,7 +20440,7 @@ def t178_backup_restore_center() -> None:
             store.datetime = orig_dt
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "library/backup-center.js").read_text(encoding="utf-8")
     for token in ("💾 备份与恢复", "原图旧版本", "compareDbBackup", "restoreDbBackup",
                   "saveAsDbBackup", "恢复前快照", "fmtBakVersion", "切换前版本",
                   "preview_token", "确认已失效", "重新对比预览",
@@ -20553,7 +20630,7 @@ def t179_backup_progress_jobs() -> None:
             store.MigrationManager = orig_mm
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "library/backup-center.js").read_text(encoding="utf-8")
     for token in ("BK_PROGRESS_DELAY", "bkProgressHTML", "bkRenderProgress",
                   "bkStartJob", "bkPollJob", "生成数据库副本", "压缩备份",
                   "校验并保存", "等待图库写入结束", "保存恢复前快照", "恢复并检查",
@@ -20776,7 +20853,7 @@ def t181_wallpaper_library_originals() -> None:
     filters_i, sort_i, extra_i = html.index('id="wf-filters"'), html.index('id="wf-sort"'), \
         html.index('id="wf-extra-tools"')
     assert sort_i > filters_i and (extra_i > sort_i or extra_i < filters_i), (filters_i, sort_i, extra_i)
-    js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
+    js = _wallpaper_scripts()
     for token in ("library_items", "wallLibraryCard", "wallLibraryPreview",
                   "data-preview-lib", "图库原图"):
         assert token in js, f"缺少壁纸库原图前端接线 {token}"
@@ -21012,7 +21089,7 @@ def t182_backup_progress_boundaries() -> None:
             upaths.user_data, upaths.data_root = orig_ud, orig_dr
 
     # ④ 前端实际函数: 分段填充 + 轮询瞬时失败
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = (PROJECT_ROOT / "web" / "static" / "library/backup-center.js").read_text(encoding="utf-8")
     h0 = js.index("function bkProgressHTML(o) {")
     h1 = js.index("function bkRenderProgress(host, o) {", h0)
     p0 = js.index("async function bkPollJob(jobId, onState, onTransient) {")
@@ -21179,10 +21256,7 @@ def t183_wallpaper_library_safety_grading() -> None:
 
     # 前端真实函数: 未知/冲突/R18 在安全模式下给占位, 普通图才用真实地址;
     # 大图预览把未知分级按 R18 传入, 不请求真实图片。
-    js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
-    c0 = js.index("function wallLibraryCard(f) {")
-    p0 = js.index("function wallLibraryPreview(entryId) {", c0)
-    p1 = js.index("function wallFilesPaint() {", p0)
+    js = _search_scripts("wallpaper-catalog")
     node_src = (
         "let safemode = true;\n"
         "const R18_MASK_SVG = 'MASK';\n"
@@ -21191,9 +21265,11 @@ def t183_wallpaper_library_safety_grading() -> None:
         "const WF_SEL = new Set();\n"
         "const WF_LIB_SEL = new Set();\n"
         "const safeThumb = (u, w) => (safemode && !(w && w.is_r18 === 0)) ? R18_MASK_SVG : u;\n"
-        "let WFD = {library_items: []};\n"
+        "const shared = {WF_SEL, WF_LIB_SEL, WFD:{library_items: []}};\n"
         "function openLightbox(w){globalThis.__lb = w;}\n"
-        + js[c0:p0] + "\n" + js[p0:p1] + "\n"
+        + "const window = {};\n" + js + "\n"
+        "const { wallLibraryCard, wallLibraryPreview } = window.VixiqWallpaperCatalog.create("
+        "{shared, esc, fmtSize, safeThumb, openLightbox});\n"
         "const mk=(rel,isR18)=>({entry_id:'lib:'+rel,kind:'library',rel,name:rel,"
         "thumb:'/api/local-img?p='+rel,"
         "url:'/api/local-img?p='+rel,is_r18:isR18,artwork_id:'1',title:'t',"
@@ -21204,7 +21280,7 @@ def t183_wallpaper_library_safety_grading() -> None:
         "const mark=item=>{const h=wallLibraryCard(item);"
         "return h.includes('src=\"MASK\"')?'mask':"
         "(h.includes('src=\"/api/local-img')?'real':'?');};\n"
-        "WFD={library_items:[known,r18,unknown,conflict]};\n"
+        "shared.WFD={library_items:[known,r18,unknown,conflict]};\n"
         "wallLibraryPreview('lib:A/g.png');const lbKnown=globalThis.__lb.is_r18;\n"
         "wallLibraryPreview('lib:E/n.png');const lbUnknown=globalThis.__lb.is_r18;\n"
         "console.log(JSON.stringify({known:mark(known),r18:mark(r18),"
@@ -21271,7 +21347,7 @@ def t184_wallpaper_toolbar_layout() -> None:
     assert '<span>壁纸夹信息</span>' not in html
     assert _EXPECTED_FRONTEND_VERSION in html
 
-    js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
+    js = _wallpaper_scripts()
     for token in ("WF_SCOPE_STATE", "initWallpaperToolbarLayout", "wallSyncSortUI",
                   "wallSyncFiltersUI", "wallSyncSelectionUI", "wallSelectAllPlan",
                   "wallSelectAllToggle", "wallClearSelection", "wallKeepPageSelection",
@@ -21286,17 +21362,24 @@ def t184_wallpaper_toolbar_layout() -> None:
                   "wf-summary-primary", "Number(lastScan.orphan) > 0",
                   "'wf-filter-btn', 'wf-filters'", "trigger.focus()"):
         assert token in js, f"缺少壁纸工具栏接线 {token}"
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-scan")
     for token in ("_wallScanSummaryTimer", "wallScanSummaryHide",
-                  "localStorage.removeItem('vixiq.wall.lastScan')",
-                  "_taskClearBusy", "_batchEditOpening"):
+                  "localStorage.removeItem('vixiq.wall.lastScan')"):
         assert token in appjs, f"缺少批量入口防重复 {token}"
+    tasks = (PROJECT_ROOT / "web/static/download/download-tasks.js").read_text(encoding="utf-8")
+    assert "if (_taskClearBusy)" in tasks, "缺少批量入口防重复 _taskClearBusy"
+    for token in ("_taskClearBusy = true", "finally { _taskClearBusy = false; }"):
+        assert token in tasks, f"缺少批量入口防重复 {token}"
+    batchjs = (PROJECT_ROOT / "web/static/library/library-batch.js").read_text(encoding="utf-8")
+    for token in ("!librarySelection.size || _batchEditOpening", "_batchEditOpening = true",
+                  "finally { _batchEditOpening = false; }"):
+        assert token in batchjs, f"缺少批量编辑入口防重复 {token}"
     assert 'id="wf-pager-toggle"' in html and "wf-more-toggle" not in html
     assert "收起/展开工具栏" not in html
     assert "mgmt-menu-toggle" in html and "pagerInner.innerHTML" in js
     assert "wallPaintPagerToggle" not in js
     assert "wallMoreToggle" not in js
-    sharedjs = (PROJECT_ROOT / "web" / "static" / "management-toolbar.js").read_text(
+    sharedjs = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.js").read_text(
         encoding="utf-8")
     assert "closest('.management-toggle')" in sharedjs
     assert "vixiq.mgmt.mode.v1" in sharedjs
@@ -21308,17 +21391,13 @@ def t184_wallpaper_toolbar_layout() -> None:
                   ".wf-card-actions", ".wf-quick-act", ".wf-summary-primary",
                   "#wf-pager .pager-inner"):
         assert token in css, f"缺少壁纸工具栏样式 {token}"
-    sharedcss = (PROJECT_ROOT / "web" / "static" / "management-toolbar.css").read_text(
+    sharedcss = (PROJECT_ROOT / "web" / "static" / "common/management-toolbar.css").read_text(
         encoding="utf-8")
     for token in (".mgmt-menu-toggle", ".mgmt-menu-toggle.is-pinned",
                   "@media (max-width: 390px)", ".management-pager > .pager-inner"):
         assert token in sharedcss, f"缺少统一菜单样式 {token}"
 
-    a = js.index("const WF_FILTER_LABELS")
-    b = js.index("async function wallPost", a)
-    c = js.index("function wallSelectAllPlan")
-    d = js.index("function wallSyncSelectionUI", c)
-    node_src = js[a:b] + js[c:d] + r"""
+    node_src = _wall_filter_test_setup() + r"""
 const items = [
   {name:'a10.png', artwork_id:'2', group_id:2, favorite:false, mtime:100, size:30, title:'Beta', author_name:'作者B'},
   {name:'a2.png', artwork_id:'1', group_id:1, favorite:false, mtime:200, size:20, title:'Alpha', author_name:'作者A'},
@@ -21445,7 +21524,7 @@ def t185_author_toolbar_layout() -> None:
         "作者操作总下拉应已移除"
     assert _EXPECTED_FRONTEND_VERSION in html
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _author_scripts("management")
     for token in ("authorsNextSort", "authorsFilterCount", "authorsSyncSortUI",
                   "authorsSyncFiltersUI", "authorsSetSortField", "authorsSetSortOrder",
                   "authorsClearFilters", "initAuthorsToolbarLayout", "sortAuthors",
@@ -21550,7 +21629,7 @@ def t186_tidy_progress() -> None:
     assert rep["filenamed"] == 1 and rep["rmdirs"] == 1, rep
     assert any("missing.png" in s for s in rep["stale"]), rep
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('tidy')
     for token in ("tidy-preview-progress", "正在扫描目录与检查冲突",
                   "/api/library/tidy/apply/job", "tidyPollJob", "tidyPaintRun",
                   "已处理 ${execDone}／${total} 项",
@@ -21708,7 +21787,7 @@ def t187_tidy_concurrency_and_results() -> None:
         assert all(e["total"] == 2 for e in rmdir2), rmdir2
         assert rep2["rmdirs"] == 2, rep2
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('tidy')
     for token in ("_tidyRun", "tidyRunWatch", "tidyResumeRun", "tidyShowResult",
                   "正在核对整理计划", "失败（${fail} 项）", "跳过 / 状态已变化"):
         assert token in js, f"缺少整理返修接线 {token}"
@@ -22064,7 +22143,7 @@ def t188_import_progress_jobs() -> None:
             _ws._reconcile_state["rep"] = orig_rep
             _ws._reconcile_state["ts"] = orig_ts
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('import')
     for token in ("_importRun", "importRunWatch", "importResumeRun", "importShowResult",
                   "importScanProgressHtml", "正在扫描所选",
                   "已处理 ${done}／${total} 张", "已入库 <b>${nInLibrary}</b> 张",
@@ -22099,19 +22178,23 @@ def t189_shared_progress_controls() -> None:
     共用跟踪: opPollJobStatus / opTrackJob 按任务号去重, 查询中断保留进度并
     提供「继续查询」; 整理与导入都接入同一套, 旧轮询 Promise 已并入 _opTracks。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('import', 'tidy')
+    prog_js = (PROJECT_ROOT / "web" / "static" / "common/common-progress.js").read_text(
+        encoding="utf-8")
     for token in ("function opProgressHtml(", "function opProgressPaint(",
                   "function opPollJobStatus(", "function opTrackJob(",
-                  "const _opTracks",
-                  "opProgressHtml('tidy-run-exec'", "opProgressHtml('tidy-run-rmdir'",
+                  "const _opTracks"):
+        assert token in prog_js, f"缺少共用进度控件实现 {token}"
+    for token in ("opProgressHtml('tidy-run-exec'", "opProgressHtml('tidy-run-rmdir'",
                   "opProgressHtml('imp-run-flow'", "opProgressHtml('imp-run-count'",
                   "opProgressPaint('tidy-run-exec'", "opProgressPaint('tidy-run-rmdir'",
                   "opProgressPaint('imp-run-flow'", "opProgressPaint('imp-run-count'",
                   "opTrackJob('tidy'", "opTrackJob('import'",
                   "opPollJobStatus('/api/library/tidy/apply/job'",
                   "opPollJobStatus('/api/library/import-from-path/job'",
-                  "继续查询", "保留最后进度", "pollError", "err.job = job"):
+                  "继续查询", "保留最后进度", "pollError"):
         assert token in js, f"缺少共用进度接线 {token}"
+    assert "err.job = job" in prog_js, "缺少共用进度接线 err.job = job"
     assert "_tidyRunPromise" not in js and "_importRunPromise" not in js, \
         "旧轮询 Promise 应并入 _opTracks"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
@@ -22128,17 +22211,25 @@ def t190_shared_progress_owner_timeout_a11y() -> None:
     3) 播报: 控件带 role=status/aria-live=polite 隐藏区域, 只播报阶段; 结果由
        弹窗标题 aria-live 播报; 进度控件约 300ms 淡入, 减少动效下禁用过渡。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    for token in ("function opClaimModal(", "function opModalVisible(",
-                  "function opModalMatches(", "function opRevealProgressIn(",
-                  "function opFetchJson(", "requestTimeoutMs", "AbortController",
-                  "任务查询超时", 'aria-live="polite"', 'role="status"',
-                  'aria-atomic="true"', "op-fade-in", "op-shown",
-                  "opClaimModal('tidy-preview')", "opClaimModal('tidy:'",
+    js = _gallery_scripts('import', 'tidy')
+    prog_js = (PROJECT_ROOT / "web" / "static" / "common/common-progress.js").read_text(
+        encoding="utf-8")
+    for token in ("function opRevealProgressIn(", "requestTimeoutMs",
+                  'aria-live="polite"', 'role="status"',
+                  'aria-atomic="true"', "op-fade-in", "op-shown"):
+        assert token in prog_js, f"缺少共用进度控件实现 common-progress {token}"
+    for token in ("opClaimModal('tidy-preview')", "opClaimModal('tidy:'",
                   "opClaimModal('tidy-result:'", "opClaimModal('import-scan')",
                   "opClaimModal('import-choose')", "opClaimModal('import:'",
                   "opClaimModal('import-result:'", "opModalMatches(owner)"):
         assert token in js, f"缺少共用进度返修接线 {token}"
+    dialogs_js = (PROJECT_ROOT / "web" / "static" / "common/common-dialogs.js").read_text(encoding="utf-8")
+    for token in ("function opClaimModal(", "function opModalVisible(",
+                  "function opModalMatches("):
+        assert token in dialogs_js, f"缺少共用进度返修接线 common-dialogs {token}"
+    request_js = (PROJECT_ROOT / "web" / "static" / "common/common-request.js").read_text(encoding="utf-8")
+    for token in ("function opFetchJson(", "AbortController", "任务查询超时"):
+        assert token in request_js, f"缺少共用进度返修接线 common-request {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'aria-live="polite"' in html and 'aria-atomic="true"' in html
     assert _EXPECTED_FRONTEND_VERSION in html
@@ -22158,14 +22249,20 @@ def t191_late_response_and_scan_announce() -> None:
        扫描、执行、终态都有阶段或结果播报。
     3) opFetchJson 把响应体中断 (terminated/aborted) 也识别为「任务查询超时」。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    for token in ("let _opModalSeq", "dataset.opSeq", "function opModalSeq(",
-                  "function opModalSame(", "opModalSame(seq)",
-                  "opProgressHtml('imp-scan-progress'",
-                  "opProgressHtml('tidy-preview-progress'",
-                  "stage: '正在扫描目录与检查冲突'",
-                  "aborted|terminated", "任务查询超时"):
+    js = _gallery_scripts('import', 'tidy')
+    for token in ("opProgressHtml('imp-scan-progress'",
+                  "opProgressHtml('tidy-preview-progress'"):
+        assert token in js, f"缺少扫描阶段播报控件 {token}"
+    for token in ("opModalSame(seq)",
+                  "stage: '正在扫描目录与检查冲突'"):
         assert token in js, f"缺少迟到回包/扫描播报接线 {token}"
+    dialogs_js = (PROJECT_ROOT / "web" / "static" / "common/common-dialogs.js").read_text(encoding="utf-8")
+    for token in ("let _opModalSeq", "dataset.opSeq", "function opModalSeq(",
+                  "function opModalSame("):
+        assert token in dialogs_js, f"缺少迟到回包/扫描播报接线 common-dialogs {token}"
+    request_js = (PROJECT_ROOT / "web" / "static" / "common/common-request.js").read_text(encoding="utf-8")
+    for token in ("aborted|terminated", "任务查询超时"):
+        assert token in request_js, f"缺少迟到回包/扫描播报接线 common-request {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert _EXPECTED_FRONTEND_VERSION in html
 
@@ -22181,16 +22278,20 @@ def t192_starting_resume_busy_retry_scan_text() -> None:
     3) 扫描可见文案不被 stage paint 清空 (只更新 o.text !== undefined);
        opFetchJson 响应体未完成 (terminated/aborted) 抛「任务查询超时」。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('import', 'tidy')
     for token in ("starting: true", "_importStart", "_tidyStart",
                   "function importResumeStarting(", "function tidyResumeStarting(",
                   "function importShowBusyPending(", "_importBusyInfo",
                   "_importPendingBatch = { body, makeCustom, confirmTotal",
-                  "waiter.seq || seq", "o.text !== undefined",
-                  "if (txt && o.text !== undefined)",
-                  "if (e && (e.name === 'AbortError'",
-                  "任务查询超时"):
+                  "waiter.seq || seq"):
         assert token in js, f"缺少启动重开/忙响应/扫描文案接线 {token}"
+    prog_js = (PROJECT_ROOT / "web" / "static" / "common/common-progress.js").read_text(
+        encoding="utf-8")
+    for token in ("o.text !== undefined", "if (txt && o.text !== undefined)"):
+        assert token in prog_js, f"缺少扫描文案接线 common-progress {token}"
+    request_js = (PROJECT_ROOT / "web" / "static" / "common/common-request.js").read_text(encoding="utf-8")
+    for token in ("if (e && (e.name === 'AbortError'", "任务查询超时"):
+        assert token in request_js, f"缺少启动重开/忙响应/扫描文案接线 common-request {token}"
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert _EXPECTED_FRONTEND_VERSION in html
 
@@ -22202,7 +22303,7 @@ def t193_import_start_failure_resume() -> None:
     (`waiter.seq || seq`); 同时结束 `_importStart` 等待；失败状态保存在
     `_importRun` 供原入口重开查看, 有服务端原因时显示原因, 并提供重新选择/关闭入口。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('import')
     for token in ("if (_importStart === waiter) _importStart = null;",
                   "opModalSame(waiter.seq || seq)",
                   "error: e.message || '导入失败'",
@@ -23887,7 +23988,7 @@ def t194_ingest_auto_png_setting() -> None:
 
         # ---------- ⑩ 前端接线与版本串 ----------
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _gallery_scripts('normalize', 'import', 'sync')
         assert 'id="ingest-auto-png-toggle"' in html and "入库格式" in html
         for token in ("function loadIngestFormat()", "function toggleIngestFormat()",
                       "'/api/ingest'", "ingestAutoPng ?", "保留原始格式入库"):
@@ -24188,7 +24289,7 @@ def t195_normalize_png_progress() -> None:
         assert (img / "other_a.png").is_file(), "第一批结束后第二批应可正常处理"
 
         # ⑦ 前端接线与实际函数: 共用控件 + 真实弹窗归属用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _gallery_scripts('normalize')
         for token in ("normalize-pending/preview/job",
                       "normalize-pending/apply/job",
                       "norm-preview-flow", "norm-preview-count",
@@ -24232,7 +24333,7 @@ def t196_jpg_progress_ui() -> None:
     """
     import subprocess as _subprocess
 
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _gallery_scripts('jpg')
     for token in ("jpg-preview-progress", "jpg-apply-progress",
                   "正在生成质量预览", "编码", "校验并更新登记",
                   "_jpgPreviewFlow", "_jpgApplyProgress"):
@@ -24540,7 +24641,7 @@ def t197_thumbs_cache_scope_and_task() -> None:
         assert int((task.get("result") or {}).get("failed") or 0) == 0, task
 
         # 静态接线: 文案/进度区/任务接口
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "settings/thumb-cache.js").read_text(encoding="utf-8")
         for token in ("清理失效缩略图", "清空缩略图缓存", "thumbs-task",
                       "thumbs-task-progress", "thumbs-task-note",
                       "/api/thumbs/task", "thumbsTaskResultText",
@@ -25233,7 +25334,7 @@ def t198_trash_restore_all_progress() -> None:
         assert keep_h.is_file() and keep_h.read_bytes() == mutated[-1]
 
         # 静态接线 + 前端真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "library/library-trash.js").read_text(encoding="utf-8")
         for token in ("trash-restore-task", "trash-restore-progress",
                       "trash-restore-note", "paintTrashRestoreTask",
                       "startTrashRestoreAll", "trashRestoreResultHtml",
@@ -25548,7 +25649,7 @@ def t199_wall_dupes_progress() -> None:
             _reset()
 
         # 前端接线 + 真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-duplicates")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_duplicates.py").read_text(encoding="utf-8")
         for token in ("wall-dupes-task", "wall-dupes-progress", "wall-dupes-head",
@@ -25556,7 +25657,7 @@ def t199_wall_dupes_progress() -> None:
                       "wallDupesTaskOptions", "runWithProgress", "resumeOp",
                       "已扫描", "未完成", "扫描失败", "/api/wallpaper/dupes"):
             assert token in js, f"壁纸副本扫描进度接线缺失: {token}"
-        assert 'onclick="wallDupesOpen()"' in html, "壁纸管理入口缺「清理副本」"
+        assert 'id="wf-dupes-open"' in html, "壁纸管理入口缺「清理副本」"
         for token in ("_WALL_DUPES", "services.find_dupes(", "/api/wallpaper/dupes", "核对壁纸夹与图库索引"):
             assert token in srv, f"服务端副本扫描接线缺失: {token}"
         node_test = PROJECT_ROOT / "autotest" / "ui" / "test_wall_dupes_progress.cjs"
@@ -26122,7 +26223,7 @@ def t200_library_similar_progress() -> None:
         assert gotl["result"]["build"]["total"] == 0, gotl
 
         # 接线 + 前端真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _search_scripts("library-similar")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = _library_source("similar")
         core = (PROJECT_ROOT / "core" / "local_search.py").read_text(encoding="utf-8")
@@ -26544,7 +26645,7 @@ def t201_missing_cleanup_progress() -> None:
         assert r.status_code == 400, r.data
 
         # ⑬ 静态接线 + 前端真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _gallery_scripts('missing')
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = _library_source("trash")
         worker_src = _library_source("missing")
@@ -27061,7 +27162,7 @@ def t202_temp_clean_progress() -> None:
         assert "已不存在" in done15["result"]["skipped_items"][0]["reason"], done15
 
         # ⑮ 静态接线 + Node 前端真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("temp-cleanup", "storage-paths")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "server.py").read_text(encoding="utf-8")
         cleanup_src = (PROJECT_ROOT / "web" / "settings" / "temp_cleanup.py").read_text(encoding="utf-8")
@@ -27416,13 +27517,13 @@ def t203_library_edit_actual_changes() -> None:
         assert audit_count() == before_audit and dirty_rev() == before_rev
 
         # ⑪ 静态接线 + Node 前端真实函数用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = (PROJECT_ROOT / "web" / "static" / "library/library-edit.js").read_text(encoding="utf-8")
         srv = _library_source("server", "edit", "edit_fields")
         _edit_fields_src = _library_source("edit_fields")
         for token in ("_libEditInit", "collectLibEditChanges", "libEditTagsNow",
                       "libEditAuthorChanged", "没有改动", "hasChanges",
                       "r.unchanged"):
-            assert token in js, f"编辑作品差量提交接线缺失: {token}"
+            assert token in js, f"编辑作品差量提交接线缺失(library-edit.js): {token}"
         for token in ("_EDIT_FIELD_LABELS", "_edit_norm_tags", "unchanged",
                       "实际改动", "changed_fields", "merge_author"):
             assert token in srv, f"编辑作品差量服务端接线缺失: {token}"
@@ -27595,15 +27696,20 @@ def t204_reverse_upload_progress() -> None:
         assert (input_root / "dup.png").read_bytes() == b"OLD-DUP"
         assert (input_root / "keep.png").read_bytes() == b"KEEP"
 
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _reverse_scripts("upload")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "search" / "reverse_search.py").read_text(encoding="utf-8")
+        prog_js = (PROJECT_ROOT / "web" / "static" / "common/common-progress.js").read_text(encoding="utf-8")
         for token in ("reverse-upload-task", "reverse-upload-progress",
                       "rev-up-flow", "rev-up-count", "正在写入收件箱",
                       "已上传 ", "正在添加…", "revUploadRepaint",
                       "revUploadOptions", "runWithProgress",
-                      "rejected_details", "XMLHttpRequest"):
+                      "rejected_details"):
             assert token in js, f"反搜添加上传进度接线缺失: {token}"
+        for token in ("new XMLHttpRequest()", "xhr.upload.onprogress"):
+            assert token in prog_js, f"反搜上传进度底层缺失: {token}"
+        assert "runWithProgress(revUploadOptions(input))" in js, \
+            "反搜添加上传进度接线缺失: runWithProgress(revUploadOptions(input))"
         for token in ('id="reverse-upload-task"', 'id="reverse-upload-progress"',
                       'id="reverse-upload-note"', 'id="reverse-upload"'):
             assert token in html, f"反搜添加上传进度容器缺失: {token}"
@@ -28048,7 +28154,7 @@ def t205_reverse_adopt_progress() -> None:
         assert not (inp / "legacy.png").exists()
 
         # ⑩ 前端/服务端接线 + 共用入口 Node 用例
-        js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = _reverse_scripts("adopt")
         html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
         srv = (PROJECT_ROOT / "web" / "search" / "reverse_adopt.py").read_text(encoding="utf-8")
         for token in ("reverse-adopt-task", "reverse-adopt-progress",
@@ -28104,33 +28210,45 @@ def t208_network_search_thumb_lazy() -> None:
       - 单图失败一次重试后回占位;
       - 换查询/切 scope/切页清理观察器, 缓存结果保留原始响应。
     """
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = _gallery_scripts("app")
+    js = _search_scripts("search-thumbs", "online-search", "search-results")
+    assert "onlineSearch.onTabChange(name)" in appjs
+    assert "getSafemode, R18_MASK_SVG, imgSrc, isTabActive" in appjs and "getSafemode: () => safemode" in _search_scripts("media-safety")
+    cards = (PROJECT_ROOT / "web" / "static" / "common/work-cards.js").read_text(encoding="utf-8")
+    for token in ("NET_THUMB_PLACEHOLDER", "data-net-src", "netThumbSrc", "fetchpriority",
+                  "netThumbEagerCount", "data-net-epoch", "data-net-r18", "getNetEpoch()"):
+        assert token in cards, f"作品卡片的网络缩略图接线缺失: {token}"
     for token in ("NET_THUMB_PLACEHOLDER", "data-net-src", "netThumbSrc",
                   "netThumbAttach", "netThumbReset", "netThumbError",
                   "IntersectionObserver", "NET_THUMB_MARGIN",
                   "fetchpriority", "main.clientWidth <= 480",
-                  "_netThumbEpoch", "netThumbNodeCurrent",
-                  "data-net-epoch", "data-net-r18"):
+                  "_netThumbEpoch", "netThumbNodeCurrent", "getNetEpoch: () => _netThumbEpoch"):
         assert token in js, f"网络查询缩略图接线缺失: {token}"
     assert "if (!netThumbNodeCurrent(img)) return;" in js, \
         "迟到 error 必须先确认节点仍属于当前结果"
-    assert "safemode && img.dataset.netR18 === '1'" in js, \
+    assert "getSafemode() && img.dataset.netR18 === '1'" in js, \
         "安全模式下旧 R18 节点不得重试真实图"
-    assert "function renderWorksGrid(works, gallery = false, netLazy = false" in js, \
+    assert "function renderWorksGrid(works, gallery = false, netLazy = false" in cards, \
         "renderWorksGrid 缺少网络查询专用 lazy 参数"
-    assert "netEager" in js and "netThumbEagerCount" in js, \
+    assert "netEager" in cards and "netThumbEagerCount" in js, \
         "首屏直出卡片数应按真实布局计算"
-    assert js.count("renderWorksGrid(works, false, true)") >= 3, \
+    assert (
+        js.count("renderWorksGrid(works, false, true)") >= 2
+        and "renderWorksGrid(works, false, true)" in _author_scripts("works")
+        and "authorWorks.renderAuthorWorks(res)" in js
+    ), \
         "关键词/作者/兼容作品列表应启用首屏优先"
-    assert "renderWorksGrid(items, true)" in js, "图库共享分支应保持原样"
-    assert 'src="${netThumbSrc(a)}"' in js, "按作品 ID 的单张封面应首屏立即请求"
-    assert "safemode && w && w.is_r18 !== false && w.is_r18 !== 0" in js, \
+    libcatjs = (PROJECT_ROOT / "web" / "static" / "library/library-catalog.js").read_text(encoding="utf-8")
+    assert "renderWorksGrid(items, true)" in libcatjs and "renderWorksList(items, true)" in libcatjs, \
+        "图库共享分支应保持原样"
+    assert 'src="${esc(netThumbSrc(a))}"' in js, "按作品 ID 的单张封面应首屏立即请求"
+    assert "getSafemode() && w && w.is_r18 !== false && w.is_r18 !== 0" in js, \
         "安全模式必须遮盖 R18 与分级未知"
     assert "vixiq_retry=1" in js and "img.dataset.netRetried" in js, \
         "单图失败应保留一次重试机会"
     assert "if (name === 'search') {" in js and "netThumbReset();" in js, \
         "切换页面应清理/重挂观察器"
-    assert "switchTab" in js and "renderSearch(box, cached.res);" in js, \
+    assert "switchTab" in appjs and "renderSearch(box, cached.res);" in js, \
         "切回搜索页应优先用缓存原始响应重画"
     assert "if (cached && cached.res)" in js and "renderSearch(box, cached.res)" in js, \
         "返回缓存结果应按原始响应与当前安全模式重新渲染"
@@ -28290,20 +28408,22 @@ def t206_operation_progress_missing_entries() -> None:
     import subprocess
 
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    wall = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
-        encoding="utf-8")
+    wall = _search_scripts("wallpaper-actions", "wallpaper-targets", "wallpaper-trash")
     crawler = (PROJECT_ROOT / "core" / "crawler.py").read_text(encoding="utf-8")
 
     # 图库回收站彻底删除 (单条/全部) → 共用 request 模式
+    trashjs = (PROJECT_ROOT / "web" / "static" / "library/library-trash.js").read_text(encoding="utf-8")
     for token in ("async function _trashPurge", "key: 'trash-purge'",
                   "runWithProgress", "recycle_failed"):
-        assert token in js, f"回收站彻底删除未接共用进度: {token}"
+        assert token in trashjs, f"回收站彻底删除未接共用进度 (library-trash.js): {token}"
     # 共用控件复用: 每次新任务重新计 300ms, 清理上一轮显示定时器
-    for token in ("el._opRevealTimer", "run.revealArmed",
-                  "opRunResetReveal(run)"):
-        assert token in js, f"进度控件复用阈值接线缺失: {token}"
+    prog_js = (PROJECT_ROOT / "web" / "static" / "common/common-progress.js").read_text(
+        encoding="utf-8")
+    for token in ("el._opRevealTimer", "run.revealArmed", "function opRunResetReveal("):
+        assert token in prog_js, f"进度控件复用阈值实现缺失 common-progress: {token}"
+    assert "opRunResetReveal(run);" in prog_js, "进度控件复用阈值接线缺失: opRunResetReveal(run);"
     # 壁纸管理: 统一移出 / 送 Windows 回收, 进度挂在确认弹窗内
-    for token in ("wall-files-delete", "wall-entries-remove", "window.runWithProgress",
+    for token in ("wall-files-delete", "wall-entries-remove", "await runWithProgress(",
                   "/api/wallpaper/entries/remove", "/api/wallpaper/files/recycle",
                   "wf-target-list", "wf-modal-progress",
                   "host: '#wf-modal-progress'"):
@@ -28316,21 +28436,25 @@ def t206_operation_progress_missing_entries() -> None:
                   "/api/wallpaper/trash/", "部分壁纸未处理"):
         assert token in wall, f"壁纸回收站恢复/回收未接共用进度: {token}"
     # 图库单图反搜来源: 共用 task 跟踪 + 与批量状态关联
+    sources = _gallery_scripts("sources")
     for token in ("source-search-single", "mode: 'task'", "mineSs",
                   "/api/library/source-search", "renderGallerySearchResult"):
-        assert token in js, f"单图反搜来源未接共用 task 跟踪: {token}"
-    assert "galleryPollTimer" not in js, "单图来源已改用共用跟踪，旧轮询定时器应删除"
-    assert "await opTaskLoop(run, true)" in js, "启动回执后应立即查一次真实状态"
-    assert "fastFollowUpMs: 180" in js, "首查 running 后应在约 180ms 补查一次"
-    assert "'正在搜索来源…'" in js, "单图长等待的流动文案应明确"
-    assert "return n > 1 ? n : 0" in js, "单页/未知页数应保持流动，多页才显示计数"
-    assert "total: 1, phase: 'running'" not in js, "启动快照不得伪造 total"
+        assert token in sources, f"单图反搜来源未接共用 task 跟踪: {token}"
+    assert "galleryPollTimer" not in (js + sources), "单图来源已改用共用跟踪，旧轮询定时器应删除"
+    assert "function opTaskLoop(" in prog_js, "共用任务循环实现缺失 common-progress: opTaskLoop"
+    assert "fastFollowUpMs" in prog_js, "首查 running 后补查参数实现缺失 common-progress: fastFollowUpMs"
+    assert "await opTaskLoop(run, true)" in prog_js, "启动回执后应立即查一次真实状态"
+    assert "fastFollowUpMs: 180" in sources, "首查 running 后应在约 180ms 补查一次"
+    assert "'正在搜索来源…'" in sources, "单图长等待的流动文案应明确"
+    assert "return n > 1 ? n : 0" in sources, "单页/未知页数应保持流动，多页才显示计数"
+    assert "total: 1, phase: 'running'" not in (js + sources), "启动快照不得伪造 total"
     # 动图下载后的 GIF 合成: 真实阶段信号 + 队列行复用共用流动样式
     assert "正在合成动图" in crawler, "缺少动图合成阶段信号"
     assert crawler.index("正在合成动图") < crawler.index(
         "wh = compose_ugoira_gif(zip_bytes"), "合成阶段必须在编码前上报"
-    assert "/^正在/" in js, "下载队列应识别纯阶段文字"
-    assert 'class="cart-flow"' in js and "op-track flow" in js, \
+    progress = (PROJECT_ROOT / "web" / "static" / "download/download-progress.js").read_text(encoding="utf-8")
+    assert "/^正在/" in progress, "下载队列应识别纯阶段文字"
+    assert 'class="cart-flow"' in progress and "op-track flow" in progress, \
         "下载队列阶段应复用共用流动样式"
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     assert ".cart-flow" in css and ".cart-flow .op-track" in css, "缺少队列行流动样式"
@@ -28646,9 +28770,9 @@ def t209_wallpaper_library_entries() -> None:
 
     html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
     assert _EXPECTED_FRONTEND_VERSION in html
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "let WF_SCOPE = 'library'" in appjs, "壁纸库应默认浏览壁纸库"
-    walljs = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-admin")
+    assert "WF_SCOPE: 'library'" in appjs, "壁纸库应默认浏览壁纸库"
+    walljs = (PROJECT_ROOT / "web" / "static" / "wallpaper/wallpaper-admin.js").read_text(encoding="utf-8") + _search_scripts("wallpaper-manager")
     assert "/api/wallpaper/files?compact=1" in walljs, "壁纸页应显式请求精简响应"
     srv = (PROJECT_ROOT / "web" / "wallpaper" / "wallpaper_files.py").read_text(encoding="utf-8")
     for token in ("backfill_library_wallpaper_entries", "list_library_wallpaper_entries",
@@ -28684,7 +28808,7 @@ def t210_tag_category_apply() -> None:
     """
     import subprocess as _subprocess
     import tempfile
-    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    appjs = (PROJECT_ROOT / "web" / "static" / "library/tag-apply.js").read_text(encoding="utf-8")
     for token in ("tagwsApplyPreview", "tagwsApplyRun", "tagwsRenderApply",
                   "/apply/preview", "/apply/job",
                   "tagws-apply-run", "全选可移动", "确认移动"):
@@ -28741,8 +28865,7 @@ def t211_wallpaper_owner_links() -> None:
                   'id="wf-group-filtered"', 'id="wf-group-filtered-count"',
                   _EXPECTED_FRONTEND_VERSION):
         assert token in html, f"缺少壁纸归属筛选结构 {token}"
-    js = (PROJECT_ROOT / "web" / "static" / "wallpaper-admin.js").read_text(
-        encoding="utf-8")
+    js = _wallpaper_scripts()
     for token in ("artwork_tags", "matchArtworkTag", "wf-artwork-tag-filter",
                   "wallClearArtworkTagFilter", "wallGroupFiltered",
                   "wallGroupOnlyFiltered", "wallGroupSummaryText",
@@ -28770,9 +28893,7 @@ def t211_wallpaper_owner_links() -> None:
         r.returncode, (r.stdout or "")[-6000:], (r.stderr or "")[-3000:])
     assert "RESULT: ALL PASS" in (r.stdout or ""), (r.stdout or "")[-4000:]
 
-    a = js.index("const WF_FILTER_LABELS")
-    b = js.index("async function wallPost", a)
-    node_src = js[a:b] + r"""
+    node_src = _wall_filter_test_setup() + r"""
 const items = [
   {name:'owned.png', artwork_id:'1', author_id:'a1', author_name:'作者甲',
    artwork_tags:['共同标签','作品标签A'], labels:['壁纸标签'], group_id:1,
@@ -28832,7 +28953,7 @@ def t212_safemode_wallpaper_guard() -> None:
     import subprocess as _subprocess
     import tempfile
 
-    app_js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8") + _search_scripts("system-settings") + _search_scripts("wallpaper-desktop") + _search_scripts("media-safety")
     for token in ("let safemode = true", "_safemodeSeq", "next = true",
                   "function wallGuardRating", "safeThumb(f.thumb, { is_r18: r18 })"):
         assert token in app_js, f"缺少安全模式前端接线 {token}"
@@ -28870,16 +28991,323 @@ def t213_gallery_select_all_shared() -> None:
                   'id="lib-sel-all-text"', "lib-select-all"):
         assert token in html, f"缺少图库全选共用结构 {token}"
     js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    lsjs = (PROJECT_ROOT / "web" / "static" / "library/library-selection.js").read_text(encoding="utf-8")
     for token in ("selAllBtn.classList.toggle('is-partial'",
                   "aria-pressed', fully ? 'true' : partly ? 'mixed' : 'false'",
                   "fully ? '取消全选' : '全选'",
                   "libSelected.clear()"):
-        assert token in js, f"缺少图库全选三态接线 {token}"
+        assert token in lsjs, f"缺少图库全选三态接线 {token}"
     css = (PROJECT_ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
     for token in (".wf-select-box {", ".lib-select-all[aria-pressed=\"true\"] .wf-select-box",
                   ".lib-select-all.is-partial .wf-select-box::after",
                   ".lib-select-all {", "width: 16px; height: 16px"):
         assert token in css, f"缺少图库全选共用样式 {token}"
+
+
+def _run_frontend_node(name: str, *, stdin: str | None = None) -> None:
+    import subprocess as _subprocess
+
+    ui_dir = PROJECT_ROOT / "autotest" / "ui"
+    cmd = ["node", str(ui_dir / name)]
+    if stdin is not None:
+        cmd.append("--stdin")
+    r = _subprocess.run(cmd, cwd=str(PROJECT_ROOT),
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=30, input=stdin)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode == 0, (name, r.returncode, out[-4000:])
+    assert "NODE OK" in (r.stdout or ""), (name, out[-4000:])
+
+
+def t217_frontend_common() -> None:
+    """T217: 以 Node 校验前端公共请求工具与弹窗模块。"""
+    for name in ("test_common_request_utils.cjs", "test_common_dialogs.cjs"):
+        _run_frontend_node(name)
+
+def _gallery_scripts(*modules: str) -> str:
+    return _search_scripts(*("app" if name == "app" else f"library-{name}" for name in modules))
+
+
+def _search_scripts(*names: str) -> str:
+    from autotest.frontend_guard import REQUIRED_SCRIPTS
+    scripts = {Path(p).stem: p for p in REQUIRED_SCRIPTS}
+    return "\n".join((PROJECT_ROOT / "web" / "static" / scripts[name]).read_text(encoding="utf-8")
+                     for name in names)
+
+
+def _reverse_scripts(*names: str) -> str:
+    return _search_scripts(*(f"reverse-{name}" for name in names))
+
+
+_WALL_MODULES = (
+    "filters", "toolbar", "catalog", "selection", "targets", "batch",
+    "dialogs", "groups", "actions", "trash",
+)
+
+
+def _wallpaper_scripts() -> str:
+    return _search_scripts(*("wallpaper-" + name for name in (*_WALL_MODULES, "admin")))
+
+
+def _wall_filter_test_setup() -> str:
+    # 测试完整工厂的公开接口，避免依赖源码中的函数排列。
+    return ("const window = {};\n"
+            + _search_scripts("wallpaper-filters", "wallpaper-selection")
+            + """
+const shared = {WFA: {}, WF_SEL: new Set(), WF_LIB_SEL: new Set(), WF_SCOPE_STATE: {}};
+const { wallFilterEntries, wallSortEntries, wallNextSort, wallFilterCount, wallLibraryEntries } =
+    window.VixiqWallpaperFilters.create({shared});
+const { wallSelectAllPlan } = window.VixiqWallpaperSelection.create({shared, wallLibraryEntries});
+""")
+
+
+def t236_wallpaper_admin() -> None:
+    entry = _gallery_scripts("app")
+    admin = _search_scripts("wallpaper-admin")
+    assert entry.count("window.VixiqWallpaperAdmin.create(") == 1
+    assert entry.count("wallpaperAdmin.bind();") == 1
+    for name in _WALL_MODULES:
+        key = name.title()
+        assert entry.count(f"create{key}: window.VixiqWallpaper{key}.create,") == 1, key
+        assert admin.count(f" = create{key}(") == 1, key
+    assert "wallpaperAdmin.getState()" in entry and "wallpaperAdmin.setData(data)" in entry
+    assert "wallpaperAdmin.wallTrashAll(action)" in entry
+    for name in ("actions", "groups", "trash"):
+        assert "await runWithProgress(" in _search_scripts("wallpaper-" + name), name
+    for script in (_wallpaper_scripts(), entry):
+        assert 'onclick="wall' not in script and "window.wall" not in script
+    _run_frontend_node("test_wallpaper_admin.cjs")
+    _run_frontend_node("test_wallpaper_trash.cjs")
+
+
+def t235_frontend_entry() -> None:
+    js = _gallery_scripts("app")
+    for name in ("CardDensity", "MediaSafety", "ImageUtils", "AppNavigation"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+    for name in ("cardDensity", "navigation", "librarySync"):
+        assert js.count(f"{name}.bind();") == 1, name
+    assert "window.switchTab = switchTab;" in js
+    assert "library: () => { libSync(); loadStats(); loadLibrary(); loadLibFacets(); loadTrashBadge(); }" in js
+    assert "safemode: getSafemode()" in js and "isPending: mediaSafety.isPending" in js
+    assert "safemodeSettlePending: mediaSafety.safemodeSettlePending" in js
+    assert "setSafemode: mediaSafety.setSafemode" in js
+    assert "const SITE_BADGE" not in js and "SITE_BADGE" in _search_scripts("source-sites")
+    for token in ("let safemode", "CARD_PEEK_DELAY", "setInterval(", "addEventListener("):
+        assert token not in js, token
+    for test in ("card_density", "media_display", "app_navigation"):
+        _run_frontend_node(f"test_{test}.cjs")
+
+
+def t234_viewer_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("LibrarySimilar", "Statistics", "LightboxZoom", "LightboxLocal", "LightboxRemote"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+    for name in ("librarySimilar", "statistics"):
+        assert js.count(f"{name}.bind();") == 1, name
+    assert "window.openLightbox = openLightbox;" in js
+    assert "window.openRemoteLightbox = openRemoteLightbox;" in js
+    for token in ("/api/library/similar", "/api/library/reorder-pages", "function showPage(", "const setupZoom = ("):
+        assert token not in js, token
+    _run_frontend_node("test_lightbox_ui.cjs")
+    _run_frontend_node("test_statistics_ui.cjs")
+
+
+def t233_wallpaper_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("Desktop", "Crop", "Manager", "Scan", "Duplicates", "Library"):
+        assert js.count(f"window.VixiqWallpaper{name}.create(") == 1, name
+        if name != "Manager":
+            assert js.count(f"wallpaper{name}.bind();") == 1, name
+    assert "/api/wallpaper/" not in js
+    for module, tokens in {
+        "desktop": ("$('#wall-fold').addEventListener('click', wallFold)", "data-wall-action"),
+        "scan": ("$('#wf-scan-btn')", "wallFilesScan(false)", "wallFilesScan(true)"),
+        "duplicates": ("$('#wf-dupes-open').addEventListener('click', wallDupesOpen)",),
+        "library": ("$('#wall-lib-run').addEventListener('click', () => runWallLib())",),
+    }.items():
+        script = _search_scripts("wallpaper-" + module)
+        for token in tokens:
+            assert token in script, token
+    _run_frontend_node("test_wallpaper_ui.cjs")
+
+
+def t232_runtime_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("ActivityLog", "RuntimeDiagnostics", "OfflineCache", "AppEvents", "AppLifecycle"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+    for token in ("activityLog.bind();", "runtimeDiagnostics.bind();", "appLifecycle.bind();",
+                  "appLifecycle.start();", "offlineCache.initPwa();", "handleEvent: appEvents.handleEvent"):
+        assert js.count(token) == 1, token
+    for token in ("/api/activity", "/api/heartbeat", "/api/app/quit", "/api/version", "navigator.serviceWorker"):
+        assert token not in js, token
+    _run_frontend_node("test_runtime_ui.cjs")
+
+
+def t231_settings_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("SystemSettings", "RemoteAccess", "StoragePaths", "TempCleanup", "AiSettings", "Onboarding"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+        assert js.count(name[0].lower() + name[1:] + ".bind();") == 1, name
+    for token in ("/api/paths", "/api/tunnel", "/api/launcher", "/api/onboarding", "/api/ai/", "/api/wallpaper/dir"):
+        assert token not in js, token
+    assert js.index("onboarding.checkFirstRun();") < js.index("refreshAuth();", js.index("bind();", js.index("function bind()")))
+    _run_frontend_node("test_settings_ui.cjs")
+
+
+def t230_login_cache_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("PixivAccount", "LoginAuth", "ThumbCache"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+    for name in ("pixivAccount", "loginAuth", "thumbCache"):
+        assert js.count(f"{name}.bind();") == 1
+    for token in ("/api/auth/", "/api/pixiv-actions", "/api/thumbs/", "obLoginTimer"):
+        assert token not in js, token
+    _run_frontend_node("test_login_cache.cjs")
+
+
+def t229_tag_workspace_ui() -> None:
+    js = _gallery_scripts("app")
+    for name in ("SourceSites", "TagManager"):
+        assert js.count(f"window.Vixiq{name}.create(") == 1, name
+    assert js.count("createApply: window.VixiqTagApply.create") == 1
+    for name in ("sourceSites", "tagManager"):
+        assert js.count(f"{name}.bind();") == 1
+    for token in ("/api/tags/", "custom_sources", "hidden_sources"):
+        assert token not in js, token
+    _run_frontend_node("test_tag_workspace.cjs")
+
+
+def t228_reverse_ui() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("Tasks", "Upload", "Adopt", "Search"):
+        assert appjs.count(f"window.VixiqReverse{name}.create(") == 1, name
+        assert appjs.count(f"reverse{name}.bind();") == 1, name
+    assert "/api/reverse/" not in appjs
+    html = (PROJECT_ROOT / "web/static/index.html").read_text(encoding="utf-8")
+    for element in ("reverse-clear", "reverse-clear-result", "reverse-run", "reverse-run-sel"):
+        assert f'id="{element}"' in html, element
+    _run_frontend_node("test_reverse_search.cjs")
+
+
+def t227_download_ui() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("DownloadStatus", "DownloadProgress", "DownloadTasks", "ShoppingCart"):
+        assert appjs.count(f"window.Vixiq{name}.create(") == 1, name
+    for instance in ("downloadTasks", "shoppingCart"):
+        assert appjs.count(f"{instance}.bind();") == 1, instance
+    assert "'/api/cart" not in appjs and "'/api/tasks/stop'" not in appjs
+    _run_frontend_node("test_download_ui.cjs")
+
+
+def t226_online_search() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("SearchThumbs", "SearchFeed", "SearchResults", "OnlineSearch"):
+        assert appjs.count(f"window.Vixiq{name}.create(") == 1, name
+        if name != "SearchThumbs":
+            assert appjs.count(f"{name[0].lower()}{name[1:]}.bind();") == 1, name
+    _run_frontend_node("test_online_search.cjs")
+
+
+def _author_scripts(*names: str) -> str:
+    return _search_scripts(*("app" if name == "app" else f"author-{name}" for name in names))
+
+
+def t225_author_workflows() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("Follow", "Reconcile", "Detail", "Management", "Works"):
+        assert appjs.count(f"window.VixiqAuthor{name}.create(") == 1, name
+        assert appjs.count(f"author{name}.bind();") == 1, name
+    html = (PROJECT_ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert re.search(r'<button[^>]*id="search-btn"[^>]*type="submit"', html), \
+        "顶栏搜索按钮必须是 type=\"submit\""
+    search = _search_scripts("online-search")
+    assert search.count("$('#search-form').addEventListener('submit',") == 1, \
+        "顶栏搜索只允许一个 submit 监听"
+    assert "$('#search-btn').addEventListener('click'," not in (appjs + search), \
+        "顶栏搜索按钮不得再绑定 click（与 submit 重复提交）"
+    _run_frontend_node("test_author_workflows.cjs")
+
+
+def t224_backup_refresh() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("BackupCenter", "OperationLog", "RefreshJobs", "SmartRefresh"):
+        assert appjs.count(f"window.Vixiq{name}.create(") == 1, name
+        assert appjs.count(f"{name[0].lower()}{name[1:]}.bind();") == 1, name
+    _run_frontend_node("test_backup_refresh.cjs")
+
+
+def t223_gallery_workflows() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("Check", "Sources", "Claims", "Repair"):
+        assert appjs.count(f"window.VixiqLibrary{name}.create(") == 1, name
+        assert appjs.count(f"library{name}.bind();") == 1, name
+    for filename in ("test_library_check.cjs", "test_library_sources.cjs", "test_library_repair.cjs"):
+        _run_frontend_node(filename)
+
+
+def t222_gallery_maintenance() -> None:
+    appjs = _gallery_scripts("app")
+    for name in ("Sync", "Import", "Normalize", "Jpg", "Missing", "Tidy"):
+        assert appjs.count(f"window.VixiqLibrary{name}.create(") == 1, name
+        assert appjs.count(f"library{name}.bind();") == 1, name
+    _run_frontend_node("test_library_maintenance.cjs")
+
+
+
+def t218_frontend_common_events() -> None:
+    """T218: 以 Node 校验前端公共事件工具模块。"""
+    _run_frontend_node("test_common_events.cjs")
+
+
+def t221_library_mutations() -> None:
+    """T221: 以 Node 校验前端图库编辑/批量/分页/回收站模块接线。"""
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for name in ("VixiqLibraryEdit", "VixiqLibraryBatch", "VixiqLibraryPages",
+                 "VixiqLibraryTrash"):
+        assert appjs.count(f"window.{name}.create(") == 1, f"{name} 应只创建一次"
+    for name in ("libraryEdit", "libraryBatch", "libraryPages", "libraryTrash"):
+        assert appjs.count(f"{name}.bind();") == 1, f"{name} 事件应只绑定一次"
+    _run_frontend_node("test_library_mutations.cjs")
+
+
+def t220_library_view_and_cards() -> None:
+    static = PROJECT_ROOT / "web" / "static"
+    appjs = (static / "app.js").read_text(encoding="utf-8")
+    for name in ("VixiqLibraryView", "VixiqLibrarySelection", "VixiqWorkCards"):
+        assert appjs.count(f"window.{name}.create(") == 1, f"{name} 应只创建一次"
+    for name in ("libraryView", "librarySelection", "workCards"):
+        assert appjs.count(f"{name}.bind();") == 1, f"{name} 事件应只绑定一次"
+    _run_frontend_node("test_library_view.cjs")
+    _run_frontend_node("test_gallery_toolbar.cjs")
+    _run_frontend_node("test_work_cards.cjs")
+
+
+def t219_frontend_library_catalog() -> None:
+    """T219: 以 Node 校验前端新图库模块。"""
+    appjs = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    _run_frontend_node("test_library_catalog.cjs")
+    assert appjs.count("window.VixiqLibraryCatalog.create(") == 1, \
+        "app.js 必须且仅创建一次 window.VixiqLibraryCatalog.create("
+    create_body = appjs.split("window.VixiqLibraryCatalog.create(", 1)[1].split("});", 1)[0]
+    assert "getState" in create_body and "syncLibSelUI" in create_body, \
+        "library-catalog 创建时必须注入 getState 和 syncLibSelUI"
+
+
+def t216_frontend_structure() -> None:
+    """T216: 校验前端结构、脚本边界与页面资源。"""
+    from autotest.frontend_guard import check_frontend
+
+    issues = check_frontend(expected_version=_EXPECTED_FRONTEND_VERSION)
+    assert not issues, "\n".join(issues)
+
+
+def t215_frontend_requests_and_cache() -> None:
+    """T215: 以本地静态首页渲染结果校验前端列表请求乱序与离线缓存。"""
+    from web.system.pages import render_index_html
+
+    page = render_index_html(PROJECT_ROOT / "web" / "static")
+    _run_frontend_node("test_list_request_order.cjs")
+    _run_frontend_node("test_sw_cache.cjs", stdin=page)
 
 
 def t214_author_management() -> None:
@@ -28900,7 +29328,7 @@ def t214_author_management() -> None:
                   'id="authors-sel-info"', 'id="authors-sel-count"',
                   'id="authors-sel-clear"', 'aria-label="作者操作"'):
         assert token in html, f"缺少作者操作结构 {token}"
-    js = (PROJECT_ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = _author_scripts("management", "follow", "reconcile")
     for token in ("AUTHORS_SEL", "AUTHORS_FOLLOW", "hydrateAuthorFollowStates",
                   "authorsBatchFollow", "authorsDeleteSelected",
                   "authorsRefreshAllFollow", "authorsOpenAdd", "authorsRunAction",

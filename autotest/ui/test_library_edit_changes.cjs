@@ -1,7 +1,7 @@
 'use strict';
 
-// 单件作品编辑: 只提交实际改动。直接运行 app.js 内的真实
-// resolveAuthorInput / libEdit* / collectLibEditChanges / saveLibEdit / doSaveLibEdit。
+// 单件作品编辑: 只提交实际改动。直接运行 library-edit.js 模块内的真实
+// saveLibEdit / doSaveLibEdit（模块 IIFE 注册到 harness 内的 window）。
 // 覆盖: 只改标题、无改动、改了又改回、标签顺序、标签增删/清空、
 // 清空链接、类型/R18 归零、作者未变/换人/同名改名/留空不修改、
 // 后端 unchanged 响应不标记"刚编辑"。
@@ -10,14 +10,9 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// 作者输入解析: 「名字_ID」→ pixiv 作者';
-const END = '// 当前作品挂在自定义作者下';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少编辑作品差异提交代码块');
-const blockSrc = src.slice(a, b);
+const MODULE_JS = path.resolve(__dirname, '../../web/static/library/library-edit.js');
+const modSrc = fs.readFileSync(MODULE_JS, 'utf8');
+if (!modSrc.includes('VixiqLibraryEdit')) throw new Error('library-edit.js 未注册 VixiqLibraryEdit');
 
 function harnessBody() {
   function el(id, value) {
@@ -87,10 +82,14 @@ function harnessBody() {
   function openLibModal() {}
   function openSrcModal() {}
   function sourceOptions() { return '<option value="pixiv">pixiv</option>'; }
-  function makeEditAuthorCombo() {}
-  function makeEditTagSuggest() {}
 
   /*__EDIT_SLICE__*/
+  const { saveLibEdit, doSaveLibEdit } = window.VixiqLibraryEdit.create({
+    $, $$, esc, api, apiErr, toast, setLastAction, closeLibModal, closeSrcModal,
+    openLibModal, openSrcModal, loadLibrary, loadLibFacets, loadStats() {},
+    sourceOptions, facetData, state: window,
+    opModalSeq: () => 1, opModalSame: seq => seq === 1,
+  });
 
   const flush = () => new Promise(r => globalThis.setTimeout(r, 0));
 
@@ -120,7 +119,7 @@ function harnessBody() {
       author_id: o.init_author_id == null ? '123' : o.init_author_id,
       author_name: o.init_author_name == null ? '作者甲' : o.init_author_name,
     };
-    facetData = { authors: o.authors || [], tags: [], sources: [] };
+    Object.assign(facetData, { authors: o.authors || [], tags: [], sources: [] });
   }
 
   function reset() {
@@ -345,5 +344,5 @@ function harnessBody() {
 }
 
 const generated = '(' + harnessBody.toString()
-  .replace('/*__EDIT_SLICE__*/', () => blockSrc) + ')();\n';
+  .replace('/*__EDIT_SLICE__*/', () => modSrc) + ')();\n';
 new Function('assert', generated)(assert);

@@ -1,30 +1,22 @@
 'use strict';
 
-// 批量转 PNG 任务复用与弹窗归属: 直接运行 app.js 内的真实函数。
+// 批量转 PNG 任务复用与弹窗归属: 直接运行公共模块内的真实函数。
 // 覆盖: 延迟启动回包、同入口重开不重复 POST、延迟刷新完成后不关闭/替换别的弹窗、
 //       全部成功与部分失败收尾、异批 busy 回包保留本批。
 //
-// 做法: 把桩、app.js 真实片段与用例拼进同一个函数作用域执行, 避免 eval/跨脚本
-// 拿不到 let 声明的问题。
+// 做法: 直接加载公共模块源码, 与桩和用例拼进同一个函数作用域执行。
+// 任务状态由 VixiqLibraryNormalize 工厂用 state(window) 存储, 因此相关变量均读写 window.*。
 
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
+const STATIC_DIR = path.resolve(__dirname, '../../web/static');
 
-function slice(start, end) {
-  const a = src.indexOf(start);
-  if (a < 0) throw new Error('缺少起始标记: ' + start);
-  const b = src.indexOf(end, a);
-  if (b < 0) throw new Error('缺少结束标记: ' + end);
-  return src.slice(a, b);
-}
-
-const modalSrc = slice('let _opModalSeq = 0;', '// ============ 💾 备份与恢复');
-const normSrc = slice('let _normPreview = null;', '// 手动入口: 复用智能刷新的后台进度条与失败重试');
-const opSrc = slice('const _opTracks = new Map();', '// ============ 一键整理 (预览后执行) ============');
+// 弹窗/请求/DOM 公共函数已迁出 app.js, 直接加载三个真实模块
+const commonSrc = ['common/common-utils.js', 'common/common-request.js', 'common/common-dialogs.js'].map(file => fs.readFileSync(path.join(STATIC_DIR, file), 'utf8')).join('\n');
+const normSrc = fs.readFileSync(path.join(STATIC_DIR, 'library/library-normalize.js'), 'utf8');
+const progressSrc = fs.readFileSync(path.join(STATIC_DIR, 'common/common-progress.js'), 'utf8');
 
 function harnessBody() {
   // ---- 最小 DOM / 接口桩 ----
@@ -108,20 +100,44 @@ function harnessBody() {
   function loadStats() {}
   function loadLibFacets() {}
 
-  // 轮询桩: 记录回调, 由用例决定何时完成/失败
+  // 只替换状态请求，任务去重、重试与结算走真实进度模块。
   let pollCalls = [];
+  const setTimeout = (fn, ms) => ms === 600 ? queueMicrotask(fn) : globalThis.setTimeout(fn, ms);
+  function readJob(url) {
+    const jobId = url.split('/').pop();
+    const previous = pollCalls.find(rec => rec.jobId === jobId);
+    if (previous) return previous.response;
+    const rec = { jobId };
+    rec.response = new Promise((resolve, reject) => {
+      rec.finish = resolve;
+      rec.fail = err => err.job ? resolve({ status: 'ok', ...err.job }) : reject(err);
+    });
+    pollCalls.push(rec);
+    return rec.response;
+  }
 
   /*__SLICES__*/
 
-  // 覆盖 app.js 里的真实轮询实现: 用例手动决定任务状态与完成时机
-  opPollJobStatus = (url, jobId, onState, opts) => {
-    const rec = { url, jobId, onState, opts };
-    pollCalls.push(rec);
-    return new Promise((resolve, reject) => {
-      rec.finish = job => { onState(job); resolve(job); };
-      rec.fail = err => reject(err);
-    });
-  };
+  // 迁出到公共模块的真实接口: 弹窗归属/进度控件回调与请求工具
+  const { opById } = window.VixiqUtils;
+  const { opWithTimeout } = window.VixiqRequest.create({ fetchImpl() { throw new Error('unexpected network request'); } });
+  const {
+    opRevealProgressIn, opProgressHtml, opProgressPaint, opTrackJob,
+    opSessionGet,
+  } = window.VixiqProgress.create({ esc, opById, opFetchJson: readJob, opWithTimeout });
+  const { openLibModal, closeLibModal, opClaimModal, opModalVisible, opModalMatches, opModalSeq, opModalSame } = window.VixiqDialogs.create({
+    $,
+    onReveal: opRevealProgressIn,
+    onCancel: () => { if (typeof window.cancelJpgConvert === 'function') window.cancelJpgConvert(); },
+  });
+
+  const norm = window.VixiqLibraryNormalize.create({
+    $, api, esc, fmtSize, opProgressHtml, opProgressPaint, opTrackJob,
+    opModalMatches, openLibModal, opClaimModal, opModalSeq, opModalSame,
+    libSync, loadLibrary, loadStats, loadLibFacets, closeLibModal, toast,
+    state: window, getSyncResult: () => window._syncResult,
+  });
+  const {normalizePreviewStart}=norm;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const flush = () => new Promise(r => setTimeout(r, 0));
@@ -134,13 +150,12 @@ function harnessBody() {
       el.dataset = {};
     });
     modal.style.display = 'none';
-    _normPreview = null;
-    _normApply = null;
-    _normPreviewStart = null;
-    _normApplyStart = null;
-    _normApplyPending = null;
-    _normApplyBusyInfo = null;
-    _opTracks.clear();
+    window._normPreview = null;
+    window._normApply = null;
+    window._normPreviewStart = null;
+    window._normApplyStart = null;
+    window._normApplyPending = null;
+    window._normApplyBusyInfo = null;
     pollCalls = [];
     apiCalls = [];
     toastLog = [];
@@ -182,7 +197,7 @@ function harnessBody() {
     assert.strictEqual(modalBody.innerHTML, html, '迟到的启动回包不得替换其他弹窗');
     assert.strictEqual(modalTitle.textContent, '设置');
     assert.strictEqual(modal.dataset.opSeq, seq, '其他弹窗的实例号不得被改写');
-    assert.strictEqual(_normPreview.id, 'pv-late', '任务状态必须保存');
+    assert.strictEqual(window._normPreview.id, 'pv-late', '任务状态必须保存');
     assert.ok(pollCalls.some(x => x.jobId === 'pv-late'), '迟到回包仍要跟踪任务');
   });
 
@@ -194,14 +209,14 @@ function harnessBody() {
     const p = normalizePreviewStart();
     const posts = apiCalls.length;
     closeLibModal();
-    window.openNormalizePreview();
+    norm.openNormalizePreview();
     assert.strictEqual(apiCalls.length, posts, '重开入口不得再次 POST');
     assert.strictEqual(modal.dataset.opOwner, 'normalize-preview-start');
     resolveStart({ status: 'ok', job_id: 'pv-reopen' });
     await p;
     await flush();
     assert.strictEqual(modal.dataset.opOwner, 'normalize-preview:pv-reopen');
-    assert.strictEqual(_normPreview.id, 'pv-reopen');
+    assert.strictEqual(window._normPreview.id, 'pv-reopen');
   });
 
   // 3. 预览完成时已换到别的弹窗: 只保存状态
@@ -218,7 +233,7 @@ function harnessBody() {
     await flush(); await flush();
     assert.strictEqual(modalBody.innerHTML, html);
     assert.strictEqual(modalTitle.textContent, '设置');
-    assert.strictEqual(_normPreview.state, 'done');
+    assert.strictEqual(window._normPreview.state, 'done');
   });
 
   // 4. 预览完成时仍是本任务窗口: 正常显示计划
@@ -246,7 +261,7 @@ function harnessBody() {
     plan();
     let resolveStart;
     apiHandler = () => new Promise(r => { resolveStart = r; });
-    const p = window.applyNormalizePending();
+    const p = norm.applyNormalizePending();
     otherModal('设置', '<div id="settings3">别处内容</div>');
     const html = modalBody.innerHTML;
     resolveStart({ status: 'ok', job_id: 'ap-late', total: 2 });
@@ -254,7 +269,7 @@ function harnessBody() {
     await flush();
     assert.strictEqual(modalBody.innerHTML, html);
     assert.strictEqual(modalTitle.textContent, '设置');
-    assert.strictEqual(_normApply.id, 'ap-late');
+    assert.strictEqual(window._normApply.id, 'ap-late');
     assert.ok(pollCalls.some(x => x.jobId === 'ap-late'));
   });
 
@@ -264,17 +279,17 @@ function harnessBody() {
     plan();
     let resolveStart;
     apiHandler = () => new Promise(r => { resolveStart = r; });
-    const p = window.applyNormalizePending();
+    const p = norm.applyNormalizePending();
     const posts = apiCalls.length;
     closeLibModal();
-    window.openNormalizePreview();
+    norm.openNormalizePreview();
     assert.strictEqual(apiCalls.length, posts);
     assert.strictEqual(modal.dataset.opOwner, 'normalize-apply-start');
     resolveStart({ status: 'ok', job_id: 'ap-reopen', total: 2 });
     await p;
     await flush();
     assert.strictEqual(modal.dataset.opOwner, 'normalize-apply:ap-reopen');
-    assert.strictEqual(_normApply.id, 'ap-reopen');
+    assert.strictEqual(window._normApply.id, 'ap-reopen');
   });
 
   // 7. 异批 busy 回包: 明确提示另一批在跑, 保留本批参数可供重试
@@ -285,15 +300,15 @@ function harnessBody() {
       status: 'error', busy: true, job_id: 'other-job', total: 2,
       overlap: false, message: '已有另一批转换正在执行',
     });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     assert.ok(modalTitle.textContent.includes('另一批转换正在执行'), modalTitle.textContent);
     assert.ok(modalBody.innerHTML.includes('重试本批'), '未共用预览时应提供重试本批');
-    assert.strictEqual(_normApply, null, '被挡下的批次不得记成自己的任务');
-    assert.deepStrictEqual(_normApplyPending.items.map(x => x.preview_id), ['tok-a', 'tok-b']);
-    assert.strictEqual(_normApplyPending.recycle, true);
+    assert.strictEqual(window._normApply, null, '被挡下的批次不得记成自己的任务');
+    assert.deepStrictEqual(window._normApplyPending.items.map(x => x.preview_id), ['tok-a', 'tok-b']);
+    assert.strictEqual(window._normApplyPending.recycle, true);
     // 重试本批按原清单与选项重新提交
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-retry', total: 2 });
-    window.normalizeApplyRetryPending();
+    norm.normalizeApplyRetryPending();
     await flush();
     const last = apiCalls[apiCalls.length - 1];
     const body = JSON.parse(last.opts.body);
@@ -309,11 +324,11 @@ function harnessBody() {
       status: 'error', busy: true, job_id: 'other-job', total: 2,
       overlap: true, message: '已有另一批转换正在执行',
     });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     assert.ok(modalTitle.textContent.includes('另一批转换正在执行'));
     assert.ok(!modalBody.innerHTML.includes('重试本批'));
     assert.ok(modalBody.innerHTML.includes('重新预览'));
-    assert.strictEqual(_normApplyPending.overlap, true);
+    assert.strictEqual(window._normApplyPending.overlap, true);
   });
 
   // 9. 执行完成 + 延迟刷新: 期间切到其他弹窗, 刷新后不得关闭/替换它
@@ -321,7 +336,7 @@ function harnessBody() {
     reset();
     plan();
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-late-refresh', total: 2 });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     const rec = pollCalls[pollCalls.length - 1];
     let release;
     libSyncGate = new Promise(r => { release = r; });
@@ -341,7 +356,7 @@ function harnessBody() {
     assert.strictEqual(modalBody.innerHTML, html, '其他弹窗内容不得被替换');
     assert.strictEqual(modalTitle.textContent, title);
     assert.strictEqual(modal.dataset.opSeq, seq);
-    assert.strictEqual(_normApply.state, 'done');
+    assert.strictEqual(window._normApply.state, 'done');
     assert.ok(!toastLog.some(t => t.type === 'ok'), '不得对别的弹窗弹成功提示');
   });
 
@@ -350,7 +365,7 @@ function harnessBody() {
     reset();
     plan();
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-ok', total: 2 });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     pollCalls[pollCalls.length - 1].finish({
       status: 'ok', id: 'ap-ok', state: 'done',
       result: { converted: 2, failed: 0, items: [
@@ -366,7 +381,7 @@ function harnessBody() {
     reset();
     plan();
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-part', total: 2 });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     pollCalls[pollCalls.length - 1].finish({
       status: 'ok', id: 'ap-part', state: 'done',
       result: { converted: 1, failed: 1, items: [
@@ -384,14 +399,14 @@ function harnessBody() {
     reset();
     plan();
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-net', total: 2 });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     const rec = pollCalls[pollCalls.length - 1];
     otherModal('设置', '<div id="settings5">中断时打开</div>');
     const html = modalBody.innerHTML;
     rec.fail(new Error('网络断开'));
     await flush(); await flush();
     assert.strictEqual(modalBody.innerHTML, html, '中断也只更新自己的弹窗');
-    assert.strictEqual(_normApply.pollError, '网络断开');
+    assert.strictEqual(window._normApply.pollError, '网络断开');
   });
 
   // 13. 预览启动迟到失败: 重开显示原因且不发新 POST, 点重试才重新请求
@@ -406,19 +421,19 @@ function harnessBody() {
     await p;
     await flush();
     assert.strictEqual(modalBody.innerHTML, html, '迟到的失败回包不得接管其他弹窗');
-    assert.strictEqual(_normPreview.state, 'error');
+    assert.strictEqual(window._normPreview.state, 'error');
     const posts = apiCalls.length;
-    window.openNormalizePreview();
+    norm.openNormalizePreview();
     assert.strictEqual(apiCalls.length, posts, '重开入口不得自动重发请求');
     assert.strictEqual(modalTitle.textContent, '⚠ 预览失败');
     assert.ok(modalBody.innerHTML.includes('模拟预览启动失败'));
     assert.ok(modalBody.innerHTML.includes('重试预览'));
     apiHandler = async () => ({ status: 'ok', job_id: 'pv-retry' });
-    window.normalizePreviewRetry();
+    norm.normalizePreviewRetry();
     await flush();
     assert.strictEqual(apiCalls.length, posts + 1, '点重试后才应发起新请求');
     assert.ok(apiCalls[apiCalls.length - 1].url.includes('/preview/job'));
-    assert.strictEqual(_normPreview.id, 'pv-retry');
+    assert.strictEqual(window._normPreview.id, 'pv-retry');
   });
 
   // 14. 执行启动迟到失败: 重开显示原因与重试, 点重试按原清单重新提交
@@ -427,29 +442,29 @@ function harnessBody() {
     plan();
     let resolveStart;
     apiHandler = () => new Promise(r => { resolveStart = r; });
-    const p = window.applyNormalizePending();
+    const p = norm.applyNormalizePending();
     otherModal('设置', '<div id="settings7">失败时打开</div>');
     const html = modalBody.innerHTML;
     resolveStart({ status: 'error', error: '模拟转换启动失败' });
     await p;
     await flush();
     assert.strictEqual(modalBody.innerHTML, html);
-    assert.strictEqual(_normApply.state, 'error');
-    assert.ok(_normApply.retry && _normApply.retry.items.length === 2);
+    assert.strictEqual(window._normApply.state, 'error');
+    assert.ok(window._normApply.retry && window._normApply.retry.items.length === 2);
     const posts = apiCalls.length;
-    window.openNormalizePreview();
+    norm.openNormalizePreview();
     assert.strictEqual(apiCalls.length, posts, '重开入口不得自动重发请求');
     assert.strictEqual(modalTitle.textContent, '⚠ 转换失败');
     assert.ok(modalBody.innerHTML.includes('模拟转换启动失败'));
     assert.ok(modalBody.innerHTML.includes('重试转换'));
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-retry-fail', total: 2 });
-    window.normalizeApplyRetryFailed();
+    norm.normalizeApplyRetryFailed();
     await flush();
     assert.strictEqual(apiCalls.length, posts + 1, '点重试后才应发起新请求');
     const body = JSON.parse(apiCalls[apiCalls.length - 1].opts.body);
     assert.deepStrictEqual(body.items.map(x => x.preview_id), ['tok-a', 'tok-b']);
     assert.strictEqual(body.recycle_old, true);
-    assert.strictEqual(_normApply.id, 'ap-retry-fail');
+    assert.strictEqual(window._normApply.id, 'ap-retry-fail');
   });
 
   // 15. 执行任务本身失败: 重开显示原因, 不提供会失效的重试, 只提示重新预览
@@ -457,7 +472,7 @@ function harnessBody() {
     reset();
     plan();
     apiHandler = async () => ({ status: 'ok', job_id: 'ap-jobfail', total: 2 });
-    await window.applyNormalizePending();
+    await norm.applyNormalizePending();
     const rec = pollCalls[pollCalls.length - 1];
     otherModal('设置', '<div id="settings8">任务失败时打开</div>');
     const html = modalBody.innerHTML;
@@ -466,15 +481,17 @@ function harnessBody() {
     rec.fail(err);
     await flush(); await flush();
     assert.strictEqual(modalBody.innerHTML, html);
-    assert.strictEqual(_normApply.state, 'error');
+    assert.strictEqual(window._normApply.state, 'error');
     const posts = apiCalls.length;
-    window.openNormalizePreview();
+    norm.openNormalizePreview();
     assert.strictEqual(apiCalls.length, posts, '重开入口不得自动重发请求');
     assert.strictEqual(modalTitle.textContent, '⚠ 转换失败');
     assert.ok(modalBody.innerHTML.includes('模拟任务内部失败'));
     assert.ok(!modalBody.innerHTML.includes('normalizeApplyRetryFailed()'),
               '任务内部失败不得复用旧令牌重试');
     assert.ok(modalBody.innerHTML.includes('重新预览'));
+    assert.ok(!modalBody.innerHTML.includes('data-normalize-action="normalizeApplyRetryFailed"'),
+              '任务内部失败不得提供重试转换按钮');
   });
 
   (async () => {
@@ -491,5 +508,5 @@ function harnessBody() {
 
 const body = harnessBody.toString();
 const inner = body.slice(body.indexOf('{') + 1, body.lastIndexOf('}'))
-  .replace('/*__SLICES__*/', () => modalSrc + '\n' + normSrc + '\n' + opSrc);
+  .replace('/*__SLICES__*/', () => [commonSrc, progressSrc, normSrc].join('\n'));
 new Function('assert', inner)(assert);

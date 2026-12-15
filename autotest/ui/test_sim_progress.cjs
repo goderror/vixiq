@@ -8,14 +8,24 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
+const SIM_JS = path.resolve(__dirname, '../../web/static/library/library-similar.js');
+const REQ_JS = path.resolve(__dirname, '../../web/static/common/common-request.js');
+const src = fs.readFileSync(SIM_JS, 'utf8');
 const START = '// ============ 🔍 图库以图搜图 (共用进度) ============';
-const END = '// ============ 🧹 壁纸副本清理';
+const END = 'return { bind };';
 const a = src.indexOf(START);
 const b = src.indexOf(END, a);
 if (a < 0 || b < 0) throw new Error('缺少图库以图搜图进度代码块');
-const blockSrc = src.slice(a, b);
+const blockSrc = src.slice(a, b) + '\n  bind();\n  bind();\n';
+const reqSrc = fs.readFileSync(REQ_JS, 'utf8');
+const VixiqRequest = require('vm').runInNewContext(
+  reqSrc + '\n;window.VixiqRequest;',
+  { window: {}, globalThis: {}, fetch: () => Promise.reject(new Error('no')) },
+  { filename: 'common/common-request.js' }
+);
+if (!VixiqRequest || typeof VixiqRequest.create !== 'function') {
+  throw new Error('common-request.js 未导出 VixiqRequest.create');
+}
 
 function harnessBody() {
   function makeEl(id) {
@@ -35,14 +45,17 @@ function harnessBody() {
         },
       },
       addEventListener(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); },
-      dispatch(ev) { (handlers[ev] || []).forEach(fn => fn.call(el, { target: el })); },
+      dispatch(ev, event) {
+        (handlers[ev] || []).forEach(fn => fn.call(el, event || { target: el }));
+      },
       click() { el.clicked += 1; el.dispatch('click'); },
     };
     return el;
   }
   const els = {};
   ['#lib-modal', '#lib-modal-body', '#sim-task', '#sim-progress',
-   '#sim-note', '#sim-list', '#lib-similar-btn', '#lib-similar-file']
+   '#sim-note', '#sim-list', '#lib-similar-btn', '#lib-similar-file',
+   '#lib-search-input']
     .forEach(s => { els[s] = makeEl(s); });
   els['#lib-modal'].style.display = 'none';
   const bars = { 'sim-flow': makeEl('sim-flow'), 'sim-count': makeEl('sim-count') };
@@ -72,8 +85,10 @@ function harnessBody() {
   }
   function closeLibModal() { els['#lib-modal'].style.display = 'none'; }
   function opClaimModal(owner) { els['#lib-modal'].dataset.opOwner = owner || ''; }
-  function loadLibrary() {}
-  function switchTab() {}
+  let loadCalls = 0;
+  let switchCalls = [];
+  function loadLibrary() { loadCalls += 1; }
+  function switchTab(t) { switchCalls.push(t); }
 
   let progressCalls = [];
   function opProgressHtml(wid) { return `<div id="${wid}"></div>`; }
@@ -104,6 +119,8 @@ function harnessBody() {
     fetchCalls.push({ url, opts });
     return postHandler(url, opts);
   }
+  // 真实工厂: requestJson 取代原 fetch, 与 fetch 同作用域注入
+  const { requestJson } = VixiqRequest.create({ fetchImpl: fetch });
 
   let getCalls = [];
   let statusHandler = async () => ({
@@ -164,6 +181,8 @@ function harnessBody() {
   function reset() {
     progressCalls = [];
     revealCalls = [];
+    loadCalls = 0;
+    switchCalls = [];
     fetchCalls = [];
     getCalls = [];
     safeThumbCalls = [];
@@ -473,10 +492,31 @@ function harnessBody() {
     }) });
     await simFileChosen({ name: 'q.png' });
     await flush();
-    assert.ok(noteHtml().includes('simPickFile()'));
-    window.simPickFile();
+    assert.ok(noteHtml().includes('data-sim-pick'), noteHtml());
+    assert.ok(!noteHtml().includes('simPickFile('), '不应内联 onclick');
+    assert.strictEqual(window.simPickFile, undefined);
+    els['#lib-similar-file'].value = 'q.png';
+    els['#lib-modal-body'].dispatch('click', {
+      target: { closest: sel => (sel === '[data-sim-pick]' ? {} : null) },
+    });
     assert.strictEqual(els['#lib-similar-file'].clicked, 1);
     assert.strictEqual(els['#lib-similar-file'].value, '');
+  });
+
+  // 12. #lib-modal-body 代理点击 data-sim-work 卡片: 先关窗再切库并检索
+  test('卡片点击由代理事件先关窗再切库并写入搜索框', () => {
+    reset();
+    openLibModal('相似图', simResultItemsHtml([{ artwork_id: 'W900', title: '作品900' }]));
+    const card = { dataset: { simWork: 'W900' } };
+    assert.ok(els['#lib-modal-body'].innerHTML.includes('data-sim-work="W900"'));
+    assert.ok(!/onclick=/i.test(els['#lib-modal-body'].innerHTML), '不应内联 onclick');
+    els['#lib-modal-body'].dispatch('click', {
+      target: { closest: sel => (sel === '[data-sim-work]' ? card : null) },
+    });
+    assert.strictEqual(els['#lib-modal'].style.display, 'none');
+    assert.deepStrictEqual(switchCalls, ['library']);
+    assert.strictEqual(els['#lib-search-input'].value, 'W900');
+    assert.strictEqual(loadCalls, 1);
   });
 
   (async () => {
@@ -494,4 +534,4 @@ function harnessBody() {
 const body = harnessBody.toString();
 const inner = body.slice(body.indexOf('{') + 1, body.lastIndexOf('}'))
   .replace('/*__SIM_SLICE__*/', () => blockSrc);
-new Function('assert', inner)(assert);
+new Function('assert', 'VixiqRequest', inner)(assert, VixiqRequest);

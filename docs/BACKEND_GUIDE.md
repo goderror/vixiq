@@ -60,7 +60,7 @@
 | `web/library/imports/library_auto_png.py` | `convert_new_disk_files`、`cleanup_pending`：磁盘同步自动转 PNG 与待回收续办，关开关也先续办。删原图调用 `utils.file_identity.unlink_if_identity`，已替换保留；不能删除则记 pending |
 | `web/library/trash/library_recycle.py` | `recycle_verified_file`，自动续办与手动转换共用；取件后复核指纹与页归属，失败不覆盖新文件 |
 | `web/library/maintenance/library_reconcile.py` | 对账读写两套独立缓存（300 秒，按根目录与跳过集合隔离），共用 `_reconcile_lock`；负责报告序列化与 `finish_import`。`server` 保留 `_cached_reconcile` 转发，注入当前配置、数据库与原状态别名 |
-| `web/library/maintenance/library_organize.py` | 按目录名补缺失作者并归位根目录散图；与 `web/library/authors/library_author_folders.py` 的目录改名及指定作品归集不同 |
+| `web/library/maintenance/library_organize.py` | 按目录名补缺失作者并归位根目录散图；与 `web/library/authors/library_author_folders.py` 的目录改名及指定作品归集不同。识别作者目录只看通过链接检查及越界检查的子目录，图库根本身即使以 `_数字` 结尾也跳过 |
 | `web/library/library_services.py` | 图库服务装配 |
 | `web/library/maintenance/library_check.py` | 注册调度、续跑 |
 | `web/library/maintenance/library_check_steps.py` | 只读检查与修复分开 |
@@ -120,12 +120,12 @@ def register_stats(app, services):
 - 已设密码时，外部请求未解锁就返回密码表单，API 返回带 `need_pin` 的 401。表单用密码框，通过 `POST /unlock` 提交，成功后保留原有 Cookie 约定，只允许跳转到站内路径。禁止记录密码和 Cookie 的值。
 - 本机判断统一用 `access.is_local_request`。转发请求按外部访问处理。标签目录选择经回调使用同一判断，即使已解锁也只能在本机操作。
 - `pages.register(app)` 使用当前应用的静态目录，按原顺序注册 `/`、`/static/<path:filename>`、`/favicon.ico`、`/manifest.webmanifest`、`/sw.js`。保留 Flask 内置 `static` 和兼容端点 `static_files`，使用同一文件发送逻辑。
-- 首页和 `/sw.js` 保留 `no-cache`，Service Worker 的作用域是根路径。首页和 `/api/version` 共用 `pages.register` 返回的渲染回调。每次渲染重新读取 `index.html` 和三个资源的修改时间，不另外缓存版本或拼接指纹。
+- 首页和 `/sw.js` 保留 `no-cache`，Service Worker 的作用域是根路径。首页和 `/api/version` 共用 `pages.register` 返回的渲染回调。每次渲染重新读取 `index.html` 和三个资源（`app.js`、`style.css`、`wallpaper/wallpaper-admin.js`）的修改时间，由该回调按上述顺序拼接修改时间作为指纹，缺失项记为 0。调用方不得另行缓存或重复拼接。
 
 ## 日志、操作记录与运行诊断
 
 - 在 `server.create_app` 中先注册访问守卫，再调用 `activity.register`，然后注册写后通知。Flask 逆序执行响应钩子，先通知变更，再记录 HTTP 摘要。图片、心跳、事件流和上报接口本身跳过流水。摘要不能读取文件流或消耗流式响应。
-- 新增密码或密钥控件时，先在 `app.js` 的 `_actSensitiveControl` 过滤，再检查 `web/system/activity.py` 的 `_SECRET_CONTROL` 和 `_secret_key`。旧页面会把控件值放进 `text` 或 `value`。HTTP 摘要和前端上报都要验证，直接核对合成数据落盘的文件，不能只看已经脱敏的回读结果。
+- 新增密码或密钥控件时，先在 `web/static/system/activity-log.js` 的 `_actSensitiveControl` 过滤，再检查 `web/system/activity.py` 的 `_SECRET_CONTROL` 和 `_secret_key`。旧页面会把控件值放进 `text` 或 `value`。HTTP 摘要和前端上报都要验证，直接核对合成数据落盘的文件，不能只看已经脱敏的回读结果。
 - `utils/activity_log.py` 只在后台线程启动成功后标记已启动。按日期精确筛选，主文件和分卷按数字排序，从最后一个分卷往前读。历史敏感行由回读接口遮挡，保持原文件不变。
 - `utils/audit_log.py` 的操作记录与活动日志分开存储。读取、追加、裁剪、清空共用一把锁。清空前关闭文件句柄。文件不存在时返回 0，读写失败须返回错误，页面保留原列表。成功清空由写后通知统一刷新 `ops`，禁止重复通知。
 - 诊断模块按原位分段注册。健康检查即使数据盘未挂载也须返回 200。在线诊断读取主程序和页面心跳共用的 `server._heartbeat` 与 `server._hub`。版本号直接提取自页面模块渲染的资源地址。异常处理保留原 HTTP 状态，数据库占用返回 409，其他未捕获异常保留堆栈、返回首行摘要。
@@ -152,10 +152,12 @@ def register_stats(app, services):
 - `server._thumb_services()` 为启动预热和设置页提供相同的动态依赖。`main.py` 仍通过 `server.warm_thumbs_background()` 启动，退出时调用 `thumbs.abort_warm()`。同步清理和后台清理共用任务登记。仅清空可以中止预热，等待 5 秒未停时保留缓存和停止信号，提示稍后重试。线程启动或初始化失败必须释放忙状态。旧任务按 ID 复核进度，不能覆盖新任务。
 - 缩略图普通键包含来源根、相对路径、修改时间、大小和文件变更令牌。稳定副本按根和路径命名。失效清理重新扫描 `img`、`input`、`trash` 和已启用的 `wall`，保留数据库登记的历史预览。任一根或数据库核对不完整时整批跳过。10 秒的有效名称缓存仅供统计，目录改变后不能沿用。
 - 原图和缩略图共用本地图片入口。安全模式下先交给 `media.safe_media_response`，缺图返回 404，不能从历史副本取图。`server.create_app` 装配 `MediaSafety`，`media.safemode_on` 共享给旧备份预览、壁纸和本地图，`media.media_release_ok` 用于壁纸。受保护的缺图不得从历史缩略图回退，不能确认安全则遮挡，显式 reveal 只显示单张，编码只用已核验的字节，避免路径上的原图被替换。
+- 媒体安全前后端边界：前端 `web/static/common/media-safety.js` 统一持有安全模式与待核验状态，`system-settings.js` 读取并更新设置，切换时重取启用状态的壁纸分级；服务端仍须独立核验，不能依赖前端状态。
+- 壁纸管理联调：浏览器入口为 `web/static/wallpaper/wallpaper-admin.js`，`wallpaper-targets.js` 对 `/api/wallpaper/entries/prepare` 成功回包按提交的 `entry_ids` 逐项核对 `entry_id`、`kind` 及文件的 `content_md5` 或原图引用的 `revision`；服务端仍须在真正写入前重新核验。
 - 网络搜索模块 `web/search/online_search.py` 持有 `_feed_lock`、`_feed_cache` 和 `_ai_fill_cache`。登录路由与手动登录浏览器状态已迁至 `web/account/auth.py`，账号资料、HTTP 会话构建与自动收藏设置归 `web/account/pixiv_account.py`。`server.py` 负责组装并持有共享搜索客户端和 `_client_lock`。会话回调在调用时获取当前配置与账号。
 - 注册顺序保持 `cart.register_items` → `library_catalog.register_download_status` → `cart.register_actions`。图库下载状态接口只读。下载任务与其他业务共用 `server` 的 `_cancel_event`；`_TEMP_USE_LOCK` 由 `server.py` 唯一定义为 RLock，`web/download/cart.py` 与 `web/download/download_tasks.py` 不另建锁。
 - 落盘区分缺图与读库/核验失败；不确定时保留原图及已有备份，失败返回 `skipped` 且 `code=backup_failed`。
-- `_SRC_SEARCH` 由 `server` 持有，传给图库来源搜索与反搜状态查询，临时清理共用。批量认领进度 `_CLAIM_BATCH` 按应用实例隔离。两种进度都应复用原有对象。
+- `_SRC_SEARCH` 由 `server` 持有，传给图库来源搜索与反搜状态查询，临时清理共用。批量搜索结果的 `artwork_id` 必须保留本地作品 ID，反搜命中的站外作品 ID 单独存 `matched_artwork_id`，应用来源只使用本地 ID；单作品反搜命中字段不变。批量认领进度 `_CLAIM_BATCH` 按应用实例隔离。两种进度都应复用原有对象。
 - `web/search/reverse_search.py` 独占 `_REVERSE_PROGRESS` 与 `_REVERSE_UPLOAD_LOCK`，`server` 复用同一进度检查临时清理。`web/search/reverse_adopt.py` 独占采纳状态、锁和钩子，核实文件身份且登记成功后才能移除来源。
 - 反搜启动前须由 `server` 注入 `start_lock`，在 `_TEMP_USE_LOCK` 内同步检查并置忙，禁止另建锁。线程启动或初始化失败一律释放，成功后才交由后台线程收尾。
 - 采纳的 `_ADOPT_EXEC_LOCK` 在启动成功前由请求方释放，启动成功后由后台线程释放，两条路径互不重叠。
@@ -182,7 +184,7 @@ def register_stats(app, services):
 - `autotest.smoke_all` 中，T156 检查标签维度和分区优先级，T157 检查分类接口，T210 检查目录预览、冲突、回退和壁纸引用。可单独运行 `.\.venv\Scripts\python.exe autotest/checks/check_tag_category_apply_folders.py` 复验 T210 调用的脚本。
 - `test_backup_jobs` 验证任务隔离及删除保护。`test_source_tasks` 使用模拟请求验证批量认领中止后重试、重复提交和来源搜索进度共享。
 - 登录与账号专项须用临时数据与模拟登录验证，禁用真实账号与真实库。验证浏览器启动或查询中途取消、退出后旧结果丢弃、凭据保存失败重试和自动收藏设置读写。搜索、下载及图库按原有规则处理缺失凭据，图库会话仍由底层构建器判断是否已登录。
-- `server.py` 拆分后，T87 保护新归属与薄转发，T55/T203/T211 检查新模块。当前开发源码版本仍为 `20261214c`。
+- `server.py` 拆分后，T87 保护新归属与薄转发，T55/T203/T211 检查新模块。开发与部署版本见 [AGENTS.md](../AGENTS.md)。
 - 在项目根目录依次运行专项和全量测试。冒烟报告写入 `autotest/SMOKE_REPORT.md`。
 
 ```powershell

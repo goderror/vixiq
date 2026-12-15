@@ -224,8 +224,9 @@ def register(app, services: LibraryServices, *, _classify_url, search_state, mar
                                     it.update(status="error", error="本地文件不存在")
                                     continue
                                 hit = rs.search_by_image(abs_p, detail=True)
+                                # artwork_id 是应用结果时的图库目标；站外作品 ID 单独存放
                                 it.update(site=hit.get("site"),
-                                          artwork_id=hit.get("artwork_id"),
+                                          matched_artwork_id=hit.get("artwork_id"),
                                           author_name=hit.get("author_name"),
                                           url=hit.get("url") or "",
                                           handle=hit.get("handle") or "",

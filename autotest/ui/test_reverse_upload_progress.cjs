@@ -4,19 +4,13 @@
 // 共用引擎本身由 test_operation_progress_entry.cjs 覆盖; 这里验
 // 真实上传字节单位、写入阶段文案、结果/失败分行、按钮与输入复位、
 // 完成后刷新收件箱、重复选择忽略、切页 repaint 接回。
+// 实现直接加载 web/static/search/reverse-upload.js 的实际工厂。
 
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// 反搜收件箱「添加图片」上传进度';
-const END = 'async function startReverse(';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少反搜添加图片进度代码块');
-const blockSrc = src.slice(a, b);
+const src = fs.readFileSync(path.resolve(__dirname, '../../web/static/search/reverse-upload.js'), 'utf8');
 
 function harnessBody() {
   const els = {};
@@ -216,5 +210,5 @@ function harnessBody() {
 }
 
 const generated = '(' + harnessBody.toString()
-  .replace('/*__UPLOAD_SLICE__*/', () => blockSrc) + ')();\n';
+  .replace('/*__UPLOAD_SLICE__*/', () => src + '\nconst {uploadReverseImages, revUploadResultHtml, revUploadRepaint} = window.VixiqReverseUpload.create({ $, esc, fmtSize, toast, loadReverseStatus, runWithProgress, repaintOp });\n') + ')();\n';
 new Function('assert', generated)(assert);

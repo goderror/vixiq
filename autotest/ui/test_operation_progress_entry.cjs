@@ -9,14 +9,9 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// ============ 共用进度入口';
-const END = '// ============ 一键整理';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少共用进度入口代码块');
-const blockSrc = src.slice(a, b);
+const STATIC = path.resolve(__dirname, '../../web/static');
+const commonSrc = ['common/common-utils.js', 'common/common-request.js', 'common/common-progress.js']
+  .map(file => fs.readFileSync(path.join(STATIC, file), 'utf8')).join('\n');
 
 function harnessBody() {
   // ---- 极简 DOM: 支持 id 注册、classList、innerHTML 子控件、300ms 显示 ----
@@ -91,54 +86,7 @@ function harnessBody() {
     }[c]));
   }
 
-  // ---- 真实 opProgressHtml / opProgressPaint / opRevealProgressIn 的等价实现 ----
-  function opProgressHtml(wid, o) {
-    o = o || {};
-    const mode = o.mode || 'count';
-    const hidden = o.hidden ? ' hidden' : '';
-    const textId = o.textId || (wid + '-text');
-    const fillId = o.fillId || (wid + '-fill');
-    const liveId = o.liveId || (wid + '-live');
-    const live = `<span class="sr-only" id="${liveId}" role="status"></span>`;
-    if (mode === 'flow') {
-      return `
-      <div class="op-progress${hidden}" id="${wid}">
-        <div class="op-track flow"><div class="op-fill"></div></div>
-        <div class="op-labels"><span id="${textId}">${esc(o.text || '')}</span></div>
-        ${live}
-      </div>`;
-    }
-    return `
-    <div class="op-progress${hidden}" id="${wid}">
-      <div class="op-track"><div class="op-fill" id="${fillId}"></div></div>
-      <div class="op-labels">${o.label ? `<span>${esc(o.label)}</span>` : ''}<span id="${textId}">${esc(o.text || '')}</span></div>
-      ${live}
-    </div>`;
-  }
-  function opProgressPaint(wid, o) {
-    o = o || {};
-    const box = document.getElementById(wid);
-    if (!box) return;
-    if (o.hidden !== undefined) box.classList.toggle('hidden', !!o.hidden);
-    if (o.stage !== undefined) {
-      const live = document.getElementById(o.liveId || (wid + '-live'));
-      if (live && live.textContent !== String(o.stage || '')) {
-        live.textContent = String(o.stage || '');
-      }
-    }
-    const txt = document.getElementById(o.textId || (wid + '-text'));
-    if (o.mode === 'flow') {
-      if (txt && o.text !== undefined) txt.textContent = o.text;
-      return;
-    }
-    const total = Number(o.total || 0);
-    const done = Math.max(0, Math.min(Number(o.done || 0), total || Number(o.done || 0)));
-    const fill = document.getElementById(o.fillId || (wid + '-fill'));
-    if (fill) fill.style.width = (total ? done / total * 100 : 0).toFixed(1) + '%';
-    if (txt) txt.textContent = o.text || (total ? `已处理 ${done}／${total} 项` : '');
-  }
-  /*__REVEAL_SLICE__*/
-  function opFetchJson() { throw new Error('未配置 opFetchJson'); }
+  function fetchImpl() { throw new Error('未配置 opFetchJson'); }
 
   const store = new Map();
   const sessionStorage = {
@@ -166,7 +114,10 @@ function harnessBody() {
   }
   const FormData = FakeFormData;
 
-  /*__ENTRY_SLICE__*/
+  /*__COMMON_SRC__*/
+  const { opById } = window.VixiqUtils;
+  const { opFetchJson, opWithTimeout } = window.VixiqRequest.create({ fetchImpl });
+  const { runWithProgress, repaintOp, resumeOp, detachOp, getOpState } = window.VixiqProgress.create({ esc, opById, opFetchJson, opWithTimeout });
 
   const flush = () => new Promise(r => globalThis.setTimeout(r, 0));
   const sleep = ms => new Promise(r => globalThis.setTimeout(r, ms));
@@ -396,6 +347,11 @@ function harnessBody() {
               read: async () => ({ status: 'running', done: 1, total: 9 }),
               idOf: r => r.task.id, snapshotOf: r => r.task, intervalMs: 20 } });
     assert.strictEqual(starts, 1);
+    assert.strictEqual(getOpState('不存在'), null);
+    const s = getOpState('task2');
+    assert.deepStrictEqual(s, { settled: false, state: 'running' });
+    s.settled = true;
+    assert.strictEqual(getOpState('task2').settled, false);
     detachOp('task2');
   });
 
@@ -577,14 +533,6 @@ function harnessBody() {
   })();
 }
 
-const REVEAL_START = '// ---- 进度控件约 300ms 出现阈值';
-const REVEAL_END = '// ---- 单次状态请求超时';
-const ra = src.indexOf(REVEAL_START);
-const rb = src.indexOf(REVEAL_END, ra);
-if (ra < 0 || rb < 0) throw new Error('缺少 opRevealProgressIn 代码块');
-const revealSrc = src.slice(ra, rb);
-
 const generated = '(' + harnessBody.toString()
-  .replace('/*__REVEAL_SLICE__*/', () => revealSrc)
-  .replace('/*__ENTRY_SLICE__*/', () => blockSrc) + ')();\n';
+  .replace('/*__COMMON_SRC__*/', () => commonSrc) + ')();\n';
 new Function('assert', generated)(assert);

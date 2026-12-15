@@ -2,12 +2,28 @@
 
 const assert = require('assert');
 const path = require('path');
-const { ManagementDrawerState } = require(
-  path.resolve(__dirname, '../../web/static/management-drawer-state.js')
+const vm = require('node:vm');
+const fs = require('node:fs');
+const stateScript = fs.readFileSync(
+  path.resolve(__dirname, '../../web/static/common/management-drawer-state.js'), 'utf8'
 );
+const stateContext = vm.createContext({ window: {} });
+vm.runInContext(stateScript, stateContext, { filename: 'common/management-drawer-state.js' });
+const stateWindow = stateContext.window;
+
+// 跨上下文对象做 deepStrictEqual 前规范化原型
+function plain(value) {
+  if (Array.isArray(value)) return value.map(plain);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value)) out[key] = plain(value[key]);
+    return out;
+  }
+  return value;
+}
 
 function make() {
-  return new ManagementDrawerState({ high: 160, low: 80 });
+  return stateWindow.VixiqManagementDrawerState.create({ high: 160, low: 80 });
 }
 
 const cases = [];
@@ -122,9 +138,7 @@ test('重置按保存模式初始化', () => {
 });
 
 // 9. 控制器接线：Home 回顶展开；顶部向上滚轮立即展开；向下不展开
-const vm = require('node:vm');
-const fs = require('node:fs');
-const controller = fs.readFileSync(path.join(__dirname, '../../web/static/management-toolbar.js'), 'utf8');
+const controller = fs.readFileSync(path.join(__dirname, '../../web/static/common/management-toolbar.js'), 'utf8');
 
 function controllerFixture() {
   const state = make();
@@ -189,6 +203,70 @@ test('控制器：搜索框内 Home 保留编辑语义', () => {
   vm.runInContext("document.activeElement={tagName:'INPUT'};onKeydown({key:'Home'})", f.context);
   assert.equal(f.screen.compact, true);
   assert.equal(f.screen.paints, 0);
+});
+
+test('隔离环境仅暴露 window.VixiqManagementDrawerState.create，旧全局不可见', () => {
+  const sandbox = { window: {} };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(stateScript, ctx);
+  assert.strictEqual(typeof sandbox.window.VixiqManagementDrawerState.create, 'function');
+  assert.strictEqual('module' in sandbox, false);
+  assert.strictEqual('exports' in sandbox, false);
+  assert.strictEqual(typeof ctx.ManagementDrawerState, 'undefined');
+  assert.strictEqual(typeof sandbox.ManagementDrawerState, 'undefined');
+  assert.strictEqual(typeof sandbox.window.ManagementDrawerState, 'undefined');
+  const s = sandbox.window.VixiqManagementDrawerState.create({ high: 160, low: 80 });
+  assert.strictEqual(typeof s.scroll, 'function');
+  assert.deepStrictEqual(plain(s), plain({ high: 160, low: 80, mode: 'auto', compact: false, lastTop: 0, intent: 0, layout: false, collapsedAtTop: false }));
+});
+
+// 10. 真实控制器 create({ createState }) 与 bind()
+test('控制器：真实绑定一次且暴露 managementMenuExpand', () => {
+  const listeners = new Map();
+  function target(name) {
+    const set = [];
+    listeners.set(name, set);
+    return {
+      name, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      addEventListener(type) { set.push(type); },
+    };
+  }
+  function el(name) {
+    const attrs = {};
+    return Object.assign(target(name), {
+      getAttribute: (k) => attrs[k] || null, setAttribute: (k, v) => { attrs[k] = String(v); },
+      querySelector: () => null, contains: () => false, closest: () => null,
+    });
+  }
+  const bar = el('bar'), main = el('main'), doc = el('document'), win = el('window');
+  bar.setAttribute('data-management', 'library');
+  const listenersOf = (t) => listeners.get(t.name).length;
+  const sandbox = {
+    document: Object.assign(doc, {
+      querySelector: (sel) => sel === 'main' ? main : sel === '.tabpage.active' ? el('tab') : null,
+      querySelectorAll: (sel) => sel === '.management-toolbar[data-management]' ? [bar] : [],
+      getElementById: () => null,
+    }),
+    localStorage: { getItem: () => '{}', setItem() {} },
+    requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {},
+  };
+  sandbox.window = win;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(stateScript, ctx, { filename: 'common/management-drawer-state.js' });
+  vm.runInContext(controller, ctx);
+  assert.strictEqual(typeof win.VixiqManagementDrawerState.create, 'function', '状态机全局名');
+  const api = win.VixiqManagementToolbar.create({ createState: make });
+  assert.strictEqual('managementMenuExpand' in win, false);
+  assert.strictEqual(typeof api.managementMenuExpand, 'function');
+  assert.strictEqual(listenersOf(main) + listenersOf(doc) + listenersOf(win), 0, 'bind前0');
+  api.bind();
+  assert.ok(listenersOf(main) > 0, 'main已注册');
+  assert.ok(listenersOf(doc) > 0, 'document已注册');
+  assert.ok(listenersOf(win) > 0, 'window已注册');
+  const first = listenersOf(main) + listenersOf(doc) + listenersOf(win);
+  api.bind();
+  assert.strictEqual(listenersOf(main) + listenersOf(doc) + listenersOf(win), first, '二次bind不重复');
+  assert.strictEqual(api.managementMenuExpand(), false, '未激活时不展开');
 });
 
 let failed = 0;

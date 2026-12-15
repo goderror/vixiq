@@ -8,14 +8,10 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = 'function itemNoteHtml(';
-const END = 'window.removeCartItem';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少 updateItemProgress 代码块');
-const blockSrc = src.slice(a, b);
+const vm = require('vm');
+const PROGRESS_JS = path.resolve(__dirname, '../../web/static/download/download-progress.js');
+const progressSrc = fs.readFileSync(PROGRESS_JS, 'utf8');
+if (!progressSrc.includes('VixiqDownloadProgress')) throw new Error('缺少 download-progress.js 工厂');
 
 function harnessBody() {
   const els = {};
@@ -49,7 +45,13 @@ function harnessBody() {
     els['#cart-row-1']._tag = el('tag');
   }
 
-  /*__CART_SLICE__*/
+  // 加载真实完整工厂: window.VixiqDownloadProgress.create({$,esc,refreshCart})
+  const window = {};
+  vm.runInNewContext(progressSrc, { window });
+  const progress = window.VixiqDownloadProgress.create({
+    $, esc, refreshCart: () => {},
+  });
+  const updateItemProgress = progress.updateItemProgress;
 
   const cases = [];
   function test(name, fn) { cases.push([name, fn]); }
@@ -127,6 +129,4 @@ function harnessBody() {
   })();
 }
 
-const generated = '(' + harnessBody.toString()
-  .replace('/*__CART_SLICE__*/', () => blockSrc) + ')();\n';
-new Function('assert', generated)(assert);
+harnessBody();

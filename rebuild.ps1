@@ -46,6 +46,38 @@ function Write-Warn2($msg){ Write-Host "  警告 $msg" -ForegroundColor Yellow }
 
 function Test-VixiqRunning { return [bool](Get-Process -Name 'vixiq' -ErrorAction SilentlyContinue) }
 
+# 同步/发布后逐文件校验 web/static 拷贝: 缺失、多余、哈希不符或发布残留 to-top* 一律抛错
+function Assert-VixiqStaticFiles($Source, $Destination, [bool]$PublicBuild) {
+    if (-not (Test-Path -LiteralPath $Source -PathType Container)) { throw "静态资源源码目录不存在: $Source" }
+    if (-not (Test-Path -LiteralPath $Destination -PathType Container)) { throw "静态资源目标目录不存在: $Destination" }
+    $srcRoot = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\')
+    $dstRoot = (Resolve-Path -LiteralPath $Destination).ProviderPath.TrimEnd('\')
+    $srcMap = @{}
+    foreach ($f in (Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($srcRoot.Length).TrimStart('\')
+        if ($PublicBuild -and $f.Name -like 'to-top*') { continue }
+        $srcMap[$rel.ToLowerInvariant()] = $rel
+    }
+    $dstFiles = @(Get-ChildItem -LiteralPath $dstRoot -Recurse -File -Force)
+    $problems = @()
+    $seen = @{}
+    foreach ($d in $dstFiles) {
+        $rel = $d.FullName.Substring($dstRoot.Length).TrimStart('\')
+        $key = $rel.ToLowerInvariant()
+        if ($PublicBuild -and $d.Name -like 'to-top*') { $problems += "发布产物残留版权立绘: $rel"; continue }
+        if (-not $srcMap.ContainsKey($key)) { $problems += "目标多余文件: $rel"; continue }
+        $seen[$key] = $true
+        $s = $srcMap[$key]
+        $hs = (Get-FileHash -LiteralPath (Join-Path $srcRoot $s) -Algorithm SHA256).Hash
+        $hd = (Get-FileHash -LiteralPath $d.FullName -Algorithm SHA256).Hash
+        if ($hs -ne $hd) { $problems += "内容哈希不符: $rel (源 SHA256 $hs / 目标 SHA256 $hd)" }
+    }
+    foreach ($key in $srcMap.Keys) {
+        if (-not $seen.ContainsKey($key)) { $problems += "目标缺失文件: $($srcMap[$key])" }
+    }
+    if ($problems.Count -gt 0) { throw ("静态资源校验失败 (" + $problems.Count + " 项): `n  - " + ($problems -join "`n  - ")) }
+}
+
 # exe 已在运行就别再 Start-Process 了: 它有单实例互斥锁, 新进程会立刻自己退出
 # (只发个 /api/focus 去激活已有窗口), 白弹一个 splash。静态文件是每次请求现读磁盘的,
 # 所以快同步后**不需要**重启, 浏览器 Ctrl+F5 就能看到新前端。
@@ -143,7 +175,8 @@ if (-not $needFull) {
 if (-not $needFull) {
     Write-Step "[1/2] 同步 web/static → dist"
     $n = 0
-    Get-ChildItem $SrcStatic -Recurse -File | ForEach-Object {
+    # 顺序: 其他资源先行, sw.js 倒数第二, index.html 最后 (manifest/入口最后落盘)
+    Get-ChildItem $SrcStatic -Recurse -File | Sort-Object @{ Expression = { if ($_.Name -ieq 'index.html') { 2 } elseif ($_.Name -ieq 'sw.js') { 1 } else { 0 } } }, FullName | ForEach-Object {
         $rel = $_.FullName.Substring($SrcStatic.Length).TrimStart('\')
         $dst = Join-Path $DstStatic $rel
         $dd = Split-Path -Parent $dst
@@ -160,6 +193,7 @@ if (-not $needFull) {
             Write-Host ("      · 删除 " + $rel) -ForegroundColor DarkGray
         }
     }
+    Assert-VixiqStaticFiles -Source $SrcStatic -Destination $DstStatic -PublicBuild ([bool]$isRelease)
     Write-Ok "$n 个文件已同步"
 
     Write-Step "[2/2] 启动 exe"
@@ -248,6 +282,7 @@ if ($fail.Count -gt 0) {
     Write-Host "`n校验未通过: $($fail -join ' / ')" -ForegroundColor Red
     exit 1
 }
+Assert-VixiqStaticFiles -Source $SrcStatic -Destination $DstStatic -PublicBuild ([bool]$isRelease)
 $exeItem = Get-Item $Exe
 Write-Ok ("exe: {0}  ({1:N1} MB, {2})" -f $exeItem.FullName, ($exeItem.Length / 1MB), $exeItem.LastWriteTime.ToString('MM-dd HH:mm:ss'))
 Write-Ok ("静态资源: {0} 个文件" -f (Get-ChildItem $DstStatic -Recurse -File).Count)

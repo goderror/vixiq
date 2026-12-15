@@ -95,6 +95,8 @@ def adopt_authors_from_folders(db, img_root: Path) -> int:
             # (子项不预先 resolve, 否则重解析点会被跟随后漏检)
             dirnames[:] = [d for d in dirnames
                            if _inside(img_root, Path(dirpath) / d)]
+            if Path(dirpath) == img_root:
+                continue  # 图库根目录不参与作者识别，仍遍历已通过检查的子目录
             dname = _os.path.basename(dirpath)
             name, _, aid = dname.rpartition("_")
             name = (name or "").strip()

@@ -12,7 +12,7 @@ from flask import Flask, Response, send_from_directory
 def _asset_ver(static_dir: Path) -> str:
     """按原顺序拼接三项资源的修改时间，单个文件缺失时保留其位置。"""
     parts = []
-    for name in ("app.js", "style.css", "wallpaper-admin.js"):
+    for name in ("app.js", "style.css", "wallpaper/wallpaper-admin.js"):
         try:
             parts.append(str(int((static_dir / name).stat().st_mtime)))
         except OSError:
@@ -27,7 +27,7 @@ def render_index_html(static_dir: Path) -> str:
     except OSError:
         return ""
     ver = _asset_ver(static_dir)
-    return re.sub(r'((?:app\.js|style\.css|wallpaper-admin\.js)\?v=)([\w.\-]+)',
+    return re.sub(r'((?:app\.js|style\.css|wallpaper/wallpaper-admin\.js)\?v=)([\w.\-]+)',
                   lambda m: f"{m.group(1)}{m.group(2)}-{ver}", html)
 
 

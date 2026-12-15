@@ -1,6 +1,6 @@
 'use strict';
 
-// 设置页「清理临时目录」共用进度: 直接运行 app.js 内的真实函数。
+// 设置页「清理临时目录」共用进度: 直接运行 temp-cleanup.js 内的真实函数。
 // 覆盖: 点击即时受理/按钮锁定、扫描流动、锁定顶层项后计数、
 // 结果分类与空根/不可读、重复点击接回、切页凭任务号接回、
 // 查询超时重试、串行查询、迟到回包、404 清会话、快速完成无闪、统计失败保留结果。
@@ -9,10 +9,10 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
+const APP_JS = path.resolve(__dirname, '../../web/static/settings/temp-cleanup.js');
 const src = fs.readFileSync(APP_JS, 'utf8');
 const START = '// 设置页临时目录清理: 后台任务 + 共用进度';
-const END = 'async function clearPathDir(which)';
+const END = 'let bound = false;';
 const a = src.indexOf(START);
 const b = src.indexOf(END, a);
 if (a < 0 || b < 0) throw new Error('缺少临时目录清理进度代码块');
@@ -61,6 +61,10 @@ function harnessBody() {
   let pathsState = {};
   let paintPathsCalls = 0;
   function paintPaths() { paintPathsCalls += 1; }
+  async function readPaths() {
+    const r = await api('/api/paths');
+    if (r && r.effective) { pathsState = r; paintPaths(); }
+  }
 
   const store = {};
   const sessionStorage = {

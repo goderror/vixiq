@@ -1,6 +1,6 @@
 'use strict';
 
-// 清理缺失作品共用进度: 直接运行 app.js 内的真实函数。
+// 清理缺失作品共用进度: 直接运行 library-missing.js 完整模块。
 // 覆盖: 预览即时核对/空清单/图库不可用/请求失败、取消不执行、
 // 复核→计数→回收→结果、跳过/失败/回收失败提示、快速完成、
 // 关闭重开、短暂失败重试、串行查询、迟到回包与重新预览。
@@ -9,14 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// 清理缺失: 预览只读; 确认后由后台任务复核';
-const END = '// 同步磁盘索引结果';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少清理缺失进度代码块');
-const blockSrc = src.slice(a, b);
+const blockSrc = fs.readFileSync(path.resolve(__dirname, '../../web/static/library/library-missing.js'), 'utf8');
 
 function harnessBody() {
   function makeEl(id) {
@@ -123,7 +116,7 @@ function harnessBody() {
   function toast(text, kind) { toasts.push([text, kind]); }
   let syncCalls = 0;
   function libSync() { syncCalls += 1; return Promise.resolve(); }
-  const libSelected = { clear() {} };
+  const librarySelection = { clear() {} };
   function loadLibrary() {}
   function loadStats() {}
   function loadLibFacets() {}
@@ -149,12 +142,16 @@ function harnessBody() {
 
   const window = {};
 
-  /*__MISS_SLICE__*/
+  /*__MISSING_MODULE__*/
 
-  // 浏览器里挂在 window 上; Node 测试补成同名局部函数便于直接调用
-  const openMissingCleanup = window.openMissingCleanup;
-  const applyMissingCleanup = window.applyMissingCleanup;
-  const missResetToPreview = window.missResetToPreview;
+  const {
+    openMissingCleanup, applyMissingCleanup, missResetToPreview, openMissingPreview,
+    missTaskShell, loadMissTask, startMissPolling, stopMissPolling,
+  } = window.VixiqLibraryMissing.create({
+    $, $$, opProgressHtml, opRevealProgressIn, opProgressPaint, openLibModal, opClaimModal,
+    esc, librarySelection, libSync, loadLibrary, loadStats, loadLibFacets, opFetchJson,
+    api, apiErr, toast, closeLibModal: () => {}, state: window,
+  });
 
   const flush = () => new Promise(r => realSetTimeout(r, 0));
   function lastPaint(wid) {
@@ -195,14 +192,14 @@ function harnessBody() {
     confirmAnswer = true;
     syncCalls = 0;
     checkboxes = [];
-    _missTaskId = '';
-    _missTimer = null;
-    _missGen = 0;
-    _missInFlight = false;
-    _missStarting = false;
-    _missStartSeq = 0;
-    _missLast = null;
-    _missRefreshedFor = '';
+    window._missTaskId = '';
+    window._missTimer = null;
+    window._missGen = 0;
+    window._missInFlight = false;
+    window._missStarting = false;
+    window._missStartSeq = 0;
+    window._missLast = null;
+    window._missRefreshedFor = '';
     Object.keys(store).forEach(k => delete store[k]);
     Object.values(els).forEach(el => {
       el.innerHTML = '';
@@ -244,7 +241,7 @@ function harnessBody() {
     await flush();
     assert.strictEqual(els['#lib-modal'].style.display, 'flex');
     assert.ok(bodyHtml().includes('正在核对缺失作品'), bodyHtml());
-    assert.strictEqual(_missTaskId, '');
+    assert.strictEqual(window._missTaskId, '');
     resolvePreview({
       status: 'ok', root_available: true, scan_incomplete: false,
       unreadable_dirs: [],
@@ -380,7 +377,7 @@ function harnessBody() {
         },
       }),
     });
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     missTaskShell('正在读取清理任务…');
     await loadMissTask(true); await flush();
     const text = noteText();
@@ -406,7 +403,7 @@ function harnessBody() {
     });
     await applyMissingCleanup(false);
     await flush();
-    assert.strictEqual(_missTaskId, 'busy1');
+    assert.strictEqual(window._missTaskId, 'busy1');
     assert.strictEqual(store['vixiq.miss.task'], 'busy1');
     assert.ok(getCalls.some(u => String(u).includes('id=busy1')), getCalls);
     assert.ok(toasts.some(t => String(t[0]).includes('本批未开始')), toasts);
@@ -435,7 +432,7 @@ function harnessBody() {
   // 7. 关闭后重开接回任务
   test('关闭后重开凭任务号接回结果', async () => {
     reset();
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     store['vixiq.miss.task'] = 't1';
     statusHandler = async () => ({ status: 'ok', task: doneTask({ id: 't1' }) });
     closeLibModal();
@@ -450,9 +447,9 @@ function harnessBody() {
   test('短暂查询失败保留进度并自动重试', async () => {
     reset();
     checkboxes = [{ value: '1', checked: true }];
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     missTaskShell('正在读取清理任务…');
-    _missLast = missingTask('cleaning', { id: 't1', done: 1, total: 2, cleaned: 1 });
+    window._missLast = missingTask('cleaning', { id: 't1', done: 1, total: 2, cleaned: 1 });
     let rejectOnce = true;
     statusHandler = async () => {
       if (rejectOnce) { rejectOnce = false; throw new Error('任务查询超时'); }
@@ -468,7 +465,7 @@ function harnessBody() {
   // 9. 上一查询未结束时不发下一次
   test('查询串行，不并发', async () => {
     reset();
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     missTaskShell('正在读取清理任务…');
     let resolveGet;
     statusHandler = () => new Promise(r => { resolveGet = r; });
@@ -486,7 +483,7 @@ function harnessBody() {
   // 10. 迟到回包不得覆盖新预览
   test('旧任务迟到回包不覆盖重新预览', async () => {
     reset();
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     missTaskShell('正在读取清理任务…');
     let resolveOld;
     statusHandler = () => new Promise(r => { resolveOld = r; });
@@ -509,14 +506,14 @@ function harnessBody() {
   // 11. 重新预览按钮清除任务号
   test('重新预览清除会话任务号并回到预览', async () => {
     reset();
-    _missTaskId = 't1';
+    window._missTaskId = 't1';
     store['vixiq.miss.task'] = 't1';
     statusHandler = async () => ({ status: 'ok', task: doneTask({ id: 't1' }) });
     missTaskShell('正在读取清理任务…');
     await loadMissTask(true); await flush();
     missResetToPreview();
     await flush();
-    assert.strictEqual(_missTaskId, '');
+    assert.strictEqual(window._missTaskId, '');
     assert.strictEqual(store['vixiq.miss.task'], undefined);
     assert.ok(bodyHtml().includes('正在核对缺失作品')
               || bodyHtml().includes('没有被判定为「文件缺失」'), bodyHtml());
@@ -535,6 +532,57 @@ function harnessBody() {
     assert.strictEqual(apiCount('/api/library/clean-missing/task'), 1);
     resolvePost({ status: 'ok', task: doneTask({ id: 'd1', done: 1, total: 1 }) });
     await p; await flush();
+  });
+
+  // 13. 打开别的弹窗后，原预览迟到响应不覆盖新弹窗内容
+  test('预览待决期间打开别的弹窗，原响应不覆盖新弹窗', async () => {
+    reset();
+    let resolvePreview;
+    previewHandler = () => new Promise(r => { resolvePreview = r; });
+    const p = openMissingPreview();
+    await flush();
+    openLibModal('别的弹窗', '<div>别的弹窗内容</div>');
+    await flush();
+    const before = bodyHtml();
+    assert.ok(before.includes('别的弹窗内容'), before);
+    resolvePreview({
+      status: 'ok', root_available: true, scan_incomplete: false,
+      unreadable_dirs: [],
+      items: [{ artwork_id: '1', title: '作品一', author_name: 'A',
+                existing_files: 0, paths: [] }],
+    });
+    await p; await flush();
+    assert.strictEqual(bodyHtml(), before);
+  });
+
+  // 14. 连续两次预览，第二次成功且第一次迟到 reject 不显示旧错误
+  test('连续两次预览时第一次迟到失败不覆盖第二次内容', async () => {
+    reset();
+    let rejectFirst;
+    let resolveSecond;
+    previewHandler = () => {
+      if (!rejectFirst) {
+        return new Promise((_, reject) => { rejectFirst = reject; });
+      }
+      return new Promise(r => { resolveSecond = r; });
+    };
+    const first = openMissingPreview();
+    await flush();
+    const second = openMissingPreview();
+    await flush();
+    resolveSecond({
+      status: 'ok', root_available: true, scan_incomplete: false,
+      unreadable_dirs: [],
+      items: [{ artwork_id: '2', title: '第二次作品', author_name: 'B',
+                existing_files: 0, paths: [] }],
+    });
+    await second; await flush();
+    assert.ok(bodyHtml().includes('第二次作品'), bodyHtml());
+    const before = bodyHtml();
+    rejectFirst(new Error('第一次超时'));
+    await first; await flush();
+    assert.strictEqual(bodyHtml(), before);
+    assert.ok(!bodyHtml().includes('第一次超时'), bodyHtml());
   });
 
   (async () => {
@@ -558,5 +606,5 @@ function harnessBody() {
 }
 
 const body = '(' + harnessBody.toString()
-  .replace('/*__MISS_SLICE__*/', blockSrc) + ')();\n';
+  .replace('/*__MISSING_MODULE__*/', () => blockSrc) + ')();\n';
 new Function('assert', body)(assert);

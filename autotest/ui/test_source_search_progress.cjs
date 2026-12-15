@@ -8,14 +8,8 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = 'async function runSourceSearch(';
-const END = 'function renderGallerySearchResult(';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少 runSourceSearch 代码块');
-const blockSrc = src.slice(a, b);
+const LIB_SRC = path.resolve(__dirname, '../../web/static/library/library-sources.js');
+const blockSrc = fs.readFileSync(LIB_SRC, 'utf8');
 
 function harnessBody() {
   const els = {};
@@ -29,7 +23,6 @@ function harnessBody() {
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
   }
-  let galleryAid = null;
   let captured = null;
   function runWithProgress(o) { captured = o; return { result: null, error: '' }; }
   function switchTab() {}
@@ -41,21 +34,26 @@ function harnessBody() {
   }
   let reverseLoads = 0;
   async function loadReverseStatus() { reverseLoads += 1; return {}; }
-  let rendered = [];
-  function renderGallerySearchResult(aid, hits) { rendered.push({ aid, hits }); }
   function renderReverseTasks() {}
-  function urlFormHtml(aid) { return `<div>url-form:${aid}</div>`; }
+  let sources = null;
+  let runSourceSearch = null;
   function reset() {
     els['#rev-gallery-result'] = el('rev-gallery-result');
-    galleryAid = null;
     captured = null;
     apiCalls = [];
-    rendered = [];
     reverseLoads = 0;
     apiHandler = async () => ({ status: 'started' });
+    sources.resetGallerySearch();
   }
 
-  /*__SRC_SLICE__*/
+  const window = {};
+  new Function('window', blockSrc)(window);
+  sources = window.VixiqLibrarySources.create({
+    $, api, apiErr: r => r?.error || '', esc, runWithProgress, switchTab,
+    renderReverseTasks, loadReverseStatus,
+    SITE_BADGE: { pixiv: 'Pixiv' },
+  });
+  runSourceSearch = sources.runSourceSearch;
 
   const ss = (aid, total, done, extra) => ({
     src_search: Object.assign({ running: true, artwork_id: aid,
@@ -117,15 +115,18 @@ function harnessBody() {
   test('完成渲染结果; 失败显示原因和 URL 表单', async () => {
     reset();
     await runSourceSearch('123');
-    await captured.onDone([{ site: 'pixiv', artwork_id: '456' }]);
-    assert.strictEqual(galleryAid, null);
+    await captured.onDone([{ site: 'pixiv', artwork_id: '456' }, { site: 'x', artwork_id: '123' }]);
+    assert.strictEqual(sources.getGalleryAid(), null);
     assert.strictEqual(reverseLoads, 1);
-    assert.deepStrictEqual(rendered[0], {
-      aid: '123', hits: [{ site: 'pixiv', artwork_id: '456' }],
-    });
+    const html = els['#rev-gallery-result'].innerHTML;
+    assert.ok(html.includes('123'), html);
+    assert.ok(html.includes('456'), html);
+    assert.ok(html.includes('pixiv'), html);
     captured.onError(new Error('网络中断'));
-    assert.ok(els['#rev-gallery-result'].innerHTML.includes('反搜失败'), els['#rev-gallery-result'].innerHTML);
-    assert.ok(els['#rev-gallery-result'].innerHTML.includes('url-form:123'));
+    const errHtml = els['#rev-gallery-result'].innerHTML;
+    assert.ok(errHtml.includes('反搜失败'), errHtml);
+    assert.ok(errHtml.includes('lib-src-url'), errHtml);
+    assert.ok(errHtml.includes('123'), errHtml);
   });
 
   (async () => {
@@ -143,6 +144,4 @@ function harnessBody() {
   })();
 }
 
-const generated = '(' + harnessBody.toString()
-  .replace('/*__SRC_SLICE__*/', () => blockSrc) + ')();\n';
-new Function('assert', generated)(assert);
+harnessBody();

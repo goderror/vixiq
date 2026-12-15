@@ -1,10 +1,4 @@
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
-  } else {
-    root.ManagementDrawerState = factory().ManagementDrawerState;
-  }
-})(typeof window !== 'undefined' ? window : this, function () {
+(function () {
   'use strict';
 
   // 无 DOM 依赖的菜单开合状态机。
@@ -117,5 +111,5 @@
     }
   }
 
-  return { ManagementDrawerState };
-});
+  window.VixiqManagementDrawerState = { create: options => new ManagementDrawerState(options) };
+})();

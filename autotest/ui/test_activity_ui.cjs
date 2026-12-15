@@ -1,28 +1,25 @@
-// 离线执行页面的事件监听和操作记录请求，所有网络响应均由测试提供。
+// 离线执行页面的事件监听和操作记录请求，所有网络响应均由测试提供（仅模拟数据）。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const path = require('node:path');
-const src = require('node:fs').readFileSync(path.join(__dirname, '../../web/static/app.js'), 'utf8');
-
-function section(from, to) {
-  const start = src.indexOf(from), end = src.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, from);
-  return src.slice(start, end);
-}
-
 test('活动上报跳过密码和密钥控件，普通点击、输入与快捷键仍上报', () => {
   const handlers = {}, timers = new Set(), events = [];
   const addEventListener = (name, fn) => { handlers[name] = fn; };
-  vm.runInNewContext(section('const _actQ =', 'initDirtyBaseline();'), {
+  const src = require('node:fs').readFileSync(path.join(__dirname, '../../web/static/system/activity-log.js'), 'utf8');
+  const page = {
     window: { addEventListener }, document: { addEventListener },
     setTimeout(fn) { timers.add(fn); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
-    fetch(url, opts) {
+    api(url, opts) {
       events.push(...JSON.parse(opts.body).events);
       return Promise.resolve();
     },
-  });
+  };
+  vm.runInNewContext(src, page);
+  const activity = page.window.VixiqActivityLog.create({ $: () => ({ addEventListener() {} }), api: page.api });
+  activity.bind();
+  activity.bind();
   function interact(id, type, value) {
     const target = { id, type, value, tagName: 'INPUT',
       closest(selector) { return selector.includes('input') ? this : null; } };
@@ -45,30 +42,58 @@ test('活动上报跳过密码和密钥控件，普通点击、输入与快捷�
 });
 
 test('操作记录读取或清理失败保留列表，清理成功才清屏', async () => {
-  const box = {}, messages = [];
+  const box = {}, countEl = {}, messages = [];
   let data = { items: [{ kind: 'add', action: '导入图片' }], total: 1 };
   const window = {
     confirm: () => true, toast: (msg, type) => messages.push(type),
-    $: id => id === '#op-list' ? box : null, $$: () => [],
+    $: id => id === '#op-list' ? box : id === '#op-cnt-all' ? countEl : null, $$: () => [],
     fetch: async () => ({ ok: data.status === 'ok' || !!data.items,
       status: data.need_pin ? 401 : data.status === 'error' ? 500 : 200, json: async () => data }),
   };
   window.window = window;
-  vm.runInNewContext(section('async function api(url', 'const R18_MASK_SVG') +
-    section('let _opFilter =', 'window.loadOperations ='), window);
-  await window.loadOperations();
+  const context = vm.createContext(window);
+  for (const file of ['common/common-request.js', 'common/common-utils.js', 'system/operation-log.js']) {
+    vm.runInContext(require('node:fs').readFileSync(path.join(__dirname, '../../web/static', file), 'utf8'), context, { filename: file });
+  }
+  const { api, apiErr } = window.VixiqRequest.create({ fetchImpl: window.fetch });
+  Object.assign(window, { api, apiErr, esc: window.VixiqUtils.esc });
+  const ops = window.VixiqOperationLog.create({ ...window, api, esc: window.esc });
+  await ops.loadOperations();
   assert.match(box.innerHTML, /导入图片/);
+  assert.equal(countEl.textContent, 1);
   for (data of [{ status: 'error', error: '文件占用' }, { ok: false, need_pin: true }]) {
-    await window.loadOperations();
+    await ops.loadOperations();
     assert.match(box.innerHTML, /导入图片/);
     messages.length = 0;
-    await window.clearOperations();
+    await ops.clearOperations();
     assert.match(box.innerHTML, /导入图片/);
+    assert.equal(countEl.textContent, 1);
     assert.deepEqual(messages, ['err']);
   }
   data = { status: 'ok', cleared: 1 };
-  await window.clearOperations();
+  await ops.clearOperations();
   assert.equal(messages.at(-1), 'ok');
-  assert.equal(window._opData.total, 0);
+  assert.equal(countEl.textContent, 0);
   assert.doesNotMatch(box.innerHTML, /导入图片/);
+});
+
+test('清空后延迟返回的加载请求不覆盖空列表', async () => {
+  let resolveLoad;
+  const box = {}, count = {}, messages = [];
+  const window = {};
+  vm.runInNewContext(require('node:fs').readFileSync(
+    path.join(__dirname, '../../web/static/system/operation-log.js'), 'utf8'), { window, confirm: () => true });
+  const ops = window.VixiqOperationLog.create({
+    $: id => id === '#op-list' ? box : id === '#op-cnt-all' ? count : null,
+    $$: () => [], esc: String, toast: (_, type) => messages.push(type),
+    api: url => url.endsWith('/clear') ? { status: 'ok', cleared: 1 }
+      : new Promise(resolve => { resolveLoad = resolve; }),
+  });
+  const loading = ops.loadOperations();
+  await ops.clearOperations();
+  assert.deepEqual(messages, ['ok']);
+  resolveLoad({ items: [{ kind: 'add', action: '旧记录' }], total: 1 });
+  await loading;
+  assert.equal(count.textContent, 0);
+  assert.doesNotMatch(box.innerHTML, /旧记录/);
 });

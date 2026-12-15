@@ -1,20 +1,13 @@
 'use strict';
 
-// 设置页缩略图缓存任务进度: 直接运行 app.js 内的真实函数。
+// 设置页缩略图缓存任务进度: 直接运行 thumb-cache.js 真实工厂。
 // 覆盖: 流动/计数切换、三操作共用任务区、结果文案、关闭设置再回来接回任务。
 
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// ============ 🖼️ 缩略图缓存管理 (设置页) ============';
-const END = '// ============ 退出程序 (设置页) ============';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少缩略图缓存任务代码块');
-const blockSrc = src.slice(a, b);
+const src = fs.readFileSync(path.resolve(__dirname, '../../web/static/settings/thumb-cache.js'), 'utf8');
 
 function harnessBody() {
   function makeEl() {
@@ -68,7 +61,7 @@ function harnessBody() {
   function setInterval(fn) { intervalFn = fn; intervalCleared = false; return 1; }
   function clearInterval() { intervalFn = null; intervalCleared = true; }
 
-  /*__THUMB_SLICE__*/
+  const window = {}; require('node:vm').runInNewContext(src, { window, setInterval, clearInterval, confirm }); let paintThumbsTask, loadThumbsTask, startThumbsTask;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const flush = () => new Promise(r => setTimeout(r, 0));
@@ -85,8 +78,7 @@ function harnessBody() {
     toastLog = [];
     intervalFn = null;
     intervalCleared = false;
-    _thumbsTaskTimer = null;
-    _thumbsLastStats = null;
+    ({ paintThumbsTask, loadThumbsTask, startThumbsTask } = window.VixiqThumbCache.create({ $, api, opFetchJson: url => api(url), esc, toast, opProgressHtml, opProgressPaint, opRevealProgressIn }));
     Object.values(els).forEach(el => {
       el.innerHTML = '';
       el.textContent = '';
@@ -281,7 +273,4 @@ function harnessBody() {
   });
 }
 
-const body = harnessBody.toString();
-const inner = body.slice(body.indexOf('{') + 1, body.lastIndexOf('}'))
-  .replace('/*__THUMB_SLICE__*/', () => blockSrc);
-new Function('assert', inner)(assert);
+harnessBody();

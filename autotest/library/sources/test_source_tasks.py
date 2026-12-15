@@ -11,7 +11,7 @@ from unittest import mock
 from flask import Flask
 
 from autotest.wallpaper.test_wallpaper_duplicates import WallpaperFixture
-from web.library.sources import library_claims
+from web.library.sources import library_claims, library_source_search
 
 MOD = "core.search_client.http_fetch_illust"
 
@@ -110,6 +110,40 @@ class ClaimBatchTest(unittest.TestCase):
 
 
 class SourceProgressTest(WallpaperFixture):
+    def test_batch_source_search_preserves_local_ids(self):
+        """命中的站外 ID 恰好也是另一件图库作品的 ID，应用目标仍须指向原作品。"""
+        from web import server as ws
+
+        # 只在来源模块同步执行任务，避免替换其他模块的线程或计时器。
+        def inline_thread(*, target, daemon):
+            return SimpleNamespace(start=target)
+
+        a, b = "700001", "1700001"
+        with mock.patch.dict(ws._SRC_SEARCH, running=False), \
+                mock.patch.dict(ws._config, paths={"img_subdir": "img"}), \
+                mock.patch.object(library_source_search, "threading",
+                                  SimpleNamespace(Thread=inline_thread)), \
+                mock.patch("core.reverse_search.ReverseSearch") as reverse:
+            search = reverse.return_value.__enter__.return_value.search_by_image
+            search.side_effect = [
+                {"site": "pixiv", "artwork_id": b, "url": "https://example.invalid/"},
+                {"artwork_id": None},
+            ]
+            r = self.client.post("/api/library/batch-source-search",
+                                 json={"artwork_ids": [a, b]})
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            self.assertEqual(r.get_json()["status"], "started")
+            self.assertEqual(search.call_count, 2)
+            bat = ws._SRC_SEARCH["batch"]
+            self.assertEqual([i["artwork_id"] for i in bat["items"]], [a, b])
+            self.assertEqual([i["matched_artwork_id"] for i in bat["items"]],
+                             [b, None])
+            self.assertEqual([i["status"] for i in bat["items"]],
+                             ["hit", "miss"])
+            self.assertEqual(bat["done"], 2)
+            self.assertEqual(ws._SRC_SEARCH["done"], 2)
+            self.assertFalse(ws._SRC_SEARCH["running"])
+
     def test_batch_source_search_reuses_running_progress(self):
         from web import server as ws
         with mock.patch.dict(ws._SRC_SEARCH, running=True, phase="mock",

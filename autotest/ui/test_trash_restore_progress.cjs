@@ -1,6 +1,6 @@
 'use strict';
 
-// 图库回收站「全部恢复」共用进度: 直接运行 app.js 内的真实函数。
+// 图库回收站「全部恢复」共用进度: 加载 library-trash.js 真实模块。
 // 覆盖作品/图片两种视图的流动与计数、恢复成功/冲突跳过/文件搬回失败结果、
 // 失败解锁、关闭回收站页再回来接回任务。
 
@@ -8,14 +8,8 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// ============ ♻️ 回收站全部恢复进度 ============';
-const END = '// ============ 🗑️ 回收站清空/彻底删除 ============';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少回收站全部恢复进度代码块');
-const blockSrc = src.slice(a, b);
+const LIB_TRASH_JS = path.resolve(__dirname, '../../web/static/library/library-trash.js');
+const moduleSrc = fs.readFileSync(LIB_TRASH_JS, 'utf8');
 
 function harnessBody() {
   function makeEl() {
@@ -78,16 +72,27 @@ function harnessBody() {
   function loadLibFacets() {}
   function wallTrashAll() {}
 
-  const window = {};
-
   let trashKind = 'artwork';
   let _trashListCount = 0;
-  let _trashRestoreRunning = false;
-  let _trashRestoreLocking = false;
-  let _trashRestoreTimer = null;
-  let _trashRestoreStatsTick = 0;
 
-  /*__TRASH_SLICE__*/
+  let paintTrashRestoreTask, loadTrashRestoreTask, startTrashRestoreAll,
+      trashRestoreAll, trashRestoreResultHtml;
+
+  /*__TRASH_MODULE__*/
+
+  function createRestoreInstance() {
+    const inst = window.VixiqLibraryTrash.createRestore({
+      $, esc, api, toast, opProgressHtml, opProgressPaint, opRevealProgressIn,
+      loadTrash, loadLibrary, loadStats, loadLibFacets, wallTrashAll,
+      getKind: () => trashKind,
+      getListCount: () => _trashListCount,
+    });
+    paintTrashRestoreTask = inst.paintTrashRestoreTask;
+    loadTrashRestoreTask = inst.loadTrashRestoreTask;
+    startTrashRestoreAll = inst.startTrashRestoreAll;
+    trashRestoreAll = inst.trashRestoreAll;
+    trashRestoreResultHtml = inst.trashRestoreResultHtml;
+  }
 
   const flush = () => new Promise(r => setTimeout(r, 0));
   function lastPaint(wid) {
@@ -102,11 +107,9 @@ function harnessBody() {
     toastLog = [];
     confirmLog = [];
     confirmResult = true;
+    createRestoreInstance();
     intervalFn = null;
     intervalCleared = false;
-    _trashRestoreTimer = null;
-    _trashRestoreRunning = false;
-    _trashRestoreLocking = false;
     _trashListCount = 0;
     trashKind = 'artwork';
     reloads = 0;
@@ -280,7 +283,7 @@ function harnessBody() {
       }
       return { status: 'ok', task: runningTask('artwork', '恢复中', 1, 2) };
     };
-    await window.trashRestoreAll();
+    await trashRestoreAll();
     await flush();
     assert.ok(confirmLog[0].includes('2 个作品'), confirmLog[0]);
     assert.deepStrictEqual(sent, { kind: 'artwork', ids: ['11', '22'] });
@@ -303,7 +306,7 @@ function harnessBody() {
       }
       return { status: 'ok', task: runningTask('artwork', '恢复中', 1, 2) };
     };
-    const p = window.trashRestoreAll();
+    const p = trashRestoreAll();
     trashKind = 'page';               // 等待期间切到图片视图
     resolveList({ status: 'ok', items: [{ artwork_id: '11' }, { artwork_id: '22' }] });
     await p; await flush();
@@ -322,7 +325,7 @@ function harnessBody() {
       }
       return { status: 'error', error: '不应提交' };
     };
-    await window.trashRestoreAll();
+    await trashRestoreAll();
     await flush();
     assert.ok(confirmLog[0].includes('1 个作品'), confirmLog[0]);
     assert.ok(!apiCalls.some(c => c.opts && c.opts.method === 'POST'), '取消后不应 POST');
@@ -333,7 +336,7 @@ function harnessBody() {
   test('运行中重复点击不重复提交', async () => {
     reset();
     _trashListCount = 2;
-    _trashRestoreRunning = true;
+    paintTrashRestoreTask(runningTask('artwork', '恢复中', 0, 2));
     let posts = 0;
     apiHandler = async (url, opts) => {
       if (opts && opts.method === 'POST') posts += 1;
@@ -392,5 +395,5 @@ function harnessBody() {
 
 const body = harnessBody.toString();
 const inner = body.slice(body.indexOf('{') + 1, body.lastIndexOf('}'))
-  .replace('/*__TRASH_SLICE__*/', () => blockSrc);
-new Function('assert', inner)(assert);
+  .replace('/*__TRASH_MODULE__*/', () => moduleSrc);
+new Function('assert', 'window', inner)(assert, {});

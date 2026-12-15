@@ -3,14 +3,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const path = require('node:path');
-const source = require('node:fs').readFileSync(path.join(__dirname, '../../web/static/app.js'), 'utf8');
-
-function section(start, end) {
-  const a = source.indexOf(start), b = source.indexOf(end, a);
-  assert.ok(a >= 0 && b > a, start);
-  return source.slice(a, b);
-}
-
 function screen() {
   const masks = [], timers = [], errors = [];
   const page = {
@@ -30,8 +22,17 @@ function screen() {
     },
   };
   page.window = page;
-  vm.runInNewContext(section('function handleEvent(ev)', 'function activateTabByFocus()') +
-    section('function showExitMask()', '// ============ 🧭'), page);
+  const readScript = file => require('node:fs').readFileSync(path.join(__dirname, '../../web/static/', file), 'utf8');
+  vm.runInNewContext(readScript('system/app-lifecycle.js'), page);
+  const life = page.VixiqAppLifecycle.create({
+    api: (...args) => page.api(...args),
+    toast: page.toast,
+  });
+  page.quitApp = life.quitApp;
+  vm.runInNewContext(readScript('system/app-events.js'), page);
+  page.handleEvent = page.VixiqAppEvents.create({
+    showExitMask: life.showExitMask,
+  }).handleEvent;
   return { page, masks, timers, errors };
 }
 

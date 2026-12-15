@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Vixiq">
-<link rel="stylesheet" href="/static/style.css?v=20261214c">
-<link rel="stylesheet" href="/static/management-toolbar.css?v=20261214c">
+<link rel="stylesheet" href="/static/style.css?v=20261215r">
+<link rel="stylesheet" href="/static/common/management-toolbar.css?v=20261215r">
 </head>
 <body>
 
@@ -32,7 +32,6 @@
   </form>
   <div class="account-wrap">
     <button id="cards-density-btn" class="quit-btn density-btn" type="button"
-            onclick="cardsToggle()"
             title="收起卡片（只显示标题，悬停展开）" aria-pressed="false" aria-label="切换卡片密度">
       <span class="quit-icon">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -427,8 +426,8 @@
         <h2>🗑️ 回收站</h2>
         <div class="panel-actions">
           <span id="trash-total" class="status-line"></span>
-          <button id="trash-restore-all" class="btn" onclick="trashRestoreAll()">↩ 全部恢复</button>
-          <button id="trash-purge-all" class="btn danger" onclick="trashPurgeAll()">🗑️ 清空回收站</button>
+          <button id="trash-restore-all" class="btn">↩ 全部恢复</button>
+          <button id="trash-purge-all" class="btn danger">🗑️ 清空回收站</button>
         </div>
       </div>
       <div class="hint" style="margin:6px 0 10px">
@@ -439,9 +438,9 @@
         <div id="trash-restore-note" class="hint"></div>
       </div>
       <div class="btn-row" style="margin-bottom:8px">
-        <button class="btn ghost trash-kind active" data-kind="artwork" onclick="trashSwitchKind('artwork')">📦 作品</button>
-        <button class="btn ghost trash-kind" data-kind="page" onclick="trashSwitchKind('page')">🖼️ 单张图片</button>
-        <button class="btn ghost trash-kind" data-kind="wallpaper" onclick="trashSwitchKind('wallpaper')">🖼️ 壁纸</button>
+        <button class="btn ghost trash-kind active" data-kind="artwork">📦 作品</button>
+        <button class="btn ghost trash-kind" data-kind="page">🖼️ 单张图片</button>
+        <button class="btn ghost trash-kind" data-kind="wallpaper">🖼️ 壁纸</button>
       </div>
       <div id="trash-result"></div>
     </div>
@@ -473,7 +472,7 @@
         <div class="field-row lib-filters au-row-filters" id="authors-filters">
         <select id="authors-f-status" title="按作者存续状态筛选"><option value="">状态: 全部</option><option value="alive">活跃中</option><option value="gone">已注销</option><option value="unknown">未知</option></select>
         <select id="authors-f-source" title="按作品来源筛选"><option value="">来源: 全部</option><option value="pixiv">pixiv</option><option value="danbooru">danbooru</option><option value="twitter">X（推特）</option><option value="bilibili">bilibili</option><option value="ggac">GGAC</option><option value="other">未知来源</option></select>
-        <button id="authors-clear-filters" type="button" class="btn ghost" onclick="authorsClearFilters()" hidden>清除筛选</button>
+        <button id="authors-clear-filters" type="button" class="btn ghost" data-au-action="authorsClearFilters" hidden>清除筛选</button>
         <span class="au-filter-spacer"></span>
         <div class="lib-menu-wrap au-sort-wrap">
           <button id="authors-sort-btn" type="button" class="btn ghost au-sort-btn"
@@ -507,7 +506,7 @@
           <div class="au-act-group au-batch" id="authors-batch-actions" role="group" aria-label="针对所选作者">
             <span id="authors-sel-info" class="au-sel-info" hidden>已选 <b id="authors-sel-count">0</b>
               <button id="authors-sel-clear" type="button" class="btn ghost"
-                      onclick="authorsClearSelection()" title="取消选择" aria-label="取消选择"><span class="au-long">取消选择</span><span class="au-short">清空</span></button></span>
+                      data-au-action="authorsClearSelection" title="取消选择" aria-label="取消选择"><span class="au-long">取消选择</span><span class="au-short">清空</span></button></span>
             <button type="button" class="btn ghost au-act-btn" data-au-act="follow" data-au-need-selection
                     title="关注所选作者" aria-label="关注所选作者">关注</button>
             <button type="button" class="btn ghost au-act-btn" data-au-act="unfollow" data-au-need-selection
@@ -528,7 +527,7 @@
                     id="authors-refresh-status-failed" hidden title="重试失败作者状态"
                     aria-label="重试失败作者状态"><span class="au-long">重试失败作者状态</span><span class="au-short">重试失败</span></button>
             <button id="authors-dupes-btn" type="button" class="btn ghost au-act-btn"
-                    onclick="openAuthorDuplicates()" title="列出同名/同别名的重复作者，逐组确认合并"
+                    data-au-action="openAuthorDuplicates" title="列出同名/同别名的重复作者，逐组确认合并"
                     aria-label="查找重复作者"><span class="au-long">查找重复作者</span><span class="au-short">查重名</span></button>
           </div>
         </div>
@@ -602,17 +601,17 @@
                   aria-haspopup="menu" aria-expanded="false" aria-controls="wf-tools-menu">工具 <span class="wf-caret" aria-hidden="true">▾</span></button>
           <div id="wf-tools-menu" class="lib-menu wf-tools-menu" role="menu" aria-label="工具" hidden>
             <div class="wf-menu-label">当前筛选结果</div>
-            <button id="wf-group-filtered" type="button" role="menuitem" onclick="wallGroupFiltered()">
+            <button id="wf-group-filtered" type="button" role="menuitem" data-wf-command="wallGroupFiltered">
               <span>按当前筛选结果分组…</span><small id="wf-group-filtered-count">只处理当前筛选结果</small></button>
             <div class="wf-menu-sep" role="separator"></div>
             <div class="wf-menu-label">文件维护</div>
-            <button id="wf-scan-btn" type="button" role="menuitem" onclick="wallFilesScan(false)">
+            <button id="wf-scan-btn" type="button" role="menuitem">
               <span>扫描归属</span><small>按文件名和相同文件内容识别壁纸夹图片</small></button>
-            <button id="wf-scan-deep-btn" type="button" role="menuitem" onclick="wallFilesScan(true)">
+            <button id="wf-scan-deep-btn" type="button" role="menuitem">
               <span>深度扫描</span><small>进一步识别另存、裁剪等变体，首次可能较慢</small></button>
-            <button type="button" role="menuitem" onclick="wallGroupsManage()">
+            <button type="button" role="menuitem" data-wf-command="wallGroupsManage">
               <span>管理分组</span><small>新建、改名或删除自定义分组</small></button>
-            <button type="button" role="menuitem" onclick="wallDupesOpen()">
+            <button type="button" role="menuitem" id="wf-dupes-open">
               <span>清理与图库相同的副本</span><small>核对字节一致后送入 Windows 回收站</small></button>
           </div>
         </div>
@@ -625,8 +624,8 @@
       </div>
       <div id="wf-scan-summary" class="wf-scan-summary" hidden>
         <span id="wf-scan-summary-text"></span>
-        <span id="wf-scan-look" class="wf-scan-look"><button type="button" class="btn ghost" onclick="wallScanShortcut('orphan')">看未归属</button>
-        <button type="button" class="btn ghost" onclick="wallScanShortcut('dupe')">看同图版本</button></span>
+        <span id="wf-scan-look" class="wf-scan-look"><button type="button" class="btn ghost" data-wf-command="wallScanShortcut" data-wf-arg="orphan">看未归属</button>
+        <button type="button" class="btn ghost" data-wf-command="wallScanShortcut" data-wf-arg="dupe">看同图版本</button></span>
       </div>
       <div id="wf-extra-tools" class="wf-row wf-row-filters">
         <div class="lib-menu-wrap wf-filter-wrap">
@@ -659,7 +658,7 @@
                 aria-pressed="false" title="只看已收藏的壁纸文件"><span class="wf-toggle-box" aria-hidden="true"></span>仅收藏</button>
         <button id="wf-dupe-only" type="button" class="btn ghost wf-toggle-btn"
                 aria-pressed="false" title="只看与其它文件画面相同的版本"><span class="wf-toggle-box" aria-hidden="true"></span>仅同图版本</button>
-        <button id="wf-clear-filters" type="button" class="btn ghost" onclick="wallClearFilters()" hidden>清除筛选</button>
+        <button id="wf-clear-filters" type="button" class="btn ghost" data-wf-command="wallClearFilters" hidden>清除筛选</button>
         <span class="wf-filter-spacer" aria-hidden="true"></span>
         <span id="wf-folder-summary" class="wf-folder-summary" hidden>
           <span class="wf-folder-summary-name">壁纸夹</span>
@@ -669,7 +668,7 @@
           <button id="wf-folder-info-btn" type="button" class="wf-info-btn"
                   aria-label="查看壁纸夹详细信息" title="查看壁纸夹详细信息"
                   aria-haspopup="dialog" aria-controls="lib-modal"
-                  onclick="wallFolderInfo()">ⓘ</button>
+                  data-wf-command="wallFolderInfo">ⓘ</button>
         </span>
         <div id="wf-selection-wrap" class="lib-menu-wrap wf-selection-wrap" hidden>
           <button id="wf-quick-fav" type="button" class="wf-quick-act"
@@ -685,17 +684,17 @@
             <div class="wf-batch-view" data-wf-view="main">
               <div class="wf-batch-head">
                 <strong id="wf-sel-summary-label">已选 0 张</strong>
-                <button type="button" class="wf-link-btn" onclick="wallClearSelection()">清空选择</button>
+                <button type="button" class="wf-link-btn" data-wf-command="wallClearSelection">清空选择</button>
               </div>
               <button id="wf-batch-detail" type="button" role="menuitem">
                 <span id="wf-batch-detail-label">查看所选…</span><span class="wf-chev" aria-hidden="true">›</span></button>
-              <button id="wf-batch-desktop-single" type="button" role="menuitem" onclick="wallAction('desktop')">设为桌面壁纸…</button>
-              <button id="wf-batch-fav-single" type="button" role="menuitem" onclick="wallBatchFavoriteSingle()">收藏</button>
-              <button id="wf-batch-fav-all" type="button" role="menuitem" onclick="wallBatchFavorite('favorite')" hidden>收藏所选</button>
-              <button id="wf-batch-unfav-all" type="button" role="menuitem" onclick="wallBatchFavorite('unfavorite')" hidden>取消所选收藏</button>
+              <button id="wf-batch-desktop-single" type="button" role="menuitem" data-wf-command="wallAction" data-wf-arg="desktop">设为桌面壁纸…</button>
+              <button id="wf-batch-fav-single" type="button" role="menuitem" data-wf-command="wallBatchFavoriteSingle">收藏</button>
+              <button id="wf-batch-fav-all" type="button" role="menuitem" data-wf-command="wallBatchFavorite" data-wf-arg="favorite" hidden>收藏所选</button>
+              <button id="wf-batch-unfav-all" type="button" role="menuitem" data-wf-command="wallBatchFavorite" data-wf-arg="unfavorite" hidden>取消所选收藏</button>
               <button id="wf-batch-fav-mixed" type="button" role="menuitem" data-wf-batch-view="favorite" hidden>
                 收藏设置…<span class="wf-chev" aria-hidden="true">›</span></button>
-              <button id="wf-batch-group" type="button" role="menuitem" onclick="wallBatchAction('group')">移到分组…</button>
+              <button id="wf-batch-group" type="button" role="menuitem" data-wf-command="wallBatchAction" data-wf-arg="group">移到分组…</button>
               <button id="wf-batch-more" type="button" role="menuitem" data-wf-batch-view="more">
                 更多操作<span class="wf-chev" aria-hidden="true">›</span></button>
             </div>
@@ -707,8 +706,8 @@
               <div id="wf-sel-detail" class="wf-sel-detail"></div>
               <div id="wf-batch-keep-page-wrap">
                 <div class="wf-menu-sep" role="separator"></div>
-                <button id="wf-batch-keep-page" type="button" role="menuitem" onclick="wallKeepPageSelection()">仅保留本页所选</button>
-                <button id="wf-batch-select-page" type="button" role="menuitem" onclick="wallSelectVisible()">选中本页可管理项</button>
+                <button id="wf-batch-keep-page" type="button" role="menuitem" data-wf-command="wallKeepPageSelection">仅保留本页所选</button>
+                <button id="wf-batch-select-page" type="button" role="menuitem" data-wf-command="wallSelectVisible">选中本页可管理项</button>
               </div>
             </div>
             <div class="wf-batch-view" data-wf-view="favorite" hidden>
@@ -716,8 +715,8 @@
                 <button type="button" class="wf-batch-back" data-wf-back>‹ 返回</button>
                 <strong>收藏设置</strong>
               </div>
-              <button id="wf-batch-fav-unfav" type="button" role="menuitem" onclick="wallBatchFavorite('favorite')">收藏未收藏的…</button>
-              <button id="wf-batch-fav-unfav-cancel" type="button" role="menuitem" onclick="wallBatchFavorite('unfavorite')">取消已收藏的…</button>
+              <button id="wf-batch-fav-unfav" type="button" role="menuitem" data-wf-command="wallBatchFavorite" data-wf-arg="favorite">收藏未收藏的…</button>
+              <button id="wf-batch-fav-unfav-cancel" type="button" role="menuitem" data-wf-command="wallBatchFavorite" data-wf-arg="unfavorite">取消已收藏的…</button>
             </div>
             <div class="wf-batch-view" data-wf-view="more" hidden>
               <div class="wf-batch-head">
@@ -725,13 +724,13 @@
                 <strong>更多操作</strong>
               </div>
               <div class="wf-menu-label">整理</div>
-              <button type="button" role="menuitem" onclick="wallBatchAction('owner')">更改所属作品…</button>
-              <button id="wf-batch-more-group" type="button" role="menuitem" onclick="wallBatchAction('group')">移动到分组…</button>
-              <button type="button" role="menuitem" onclick="wallBatchAction('labels')">壁纸标签…</button>
-              <button id="wf-rename" type="button" role="menuitem" onclick="wallBatchAction('rename')">重命名…</button>
+              <button type="button" role="menuitem" data-wf-command="wallBatchAction" data-wf-arg="owner">更改所属作品…</button>
+              <button id="wf-batch-more-group" type="button" role="menuitem" data-wf-command="wallBatchAction" data-wf-arg="group">移动到分组…</button>
+              <button type="button" role="menuitem" data-wf-command="wallBatchAction" data-wf-arg="labels">壁纸标签…</button>
+              <button id="wf-rename" type="button" role="menuitem" data-wf-command="wallBatchAction" data-wf-arg="rename">重命名…</button>
               <div id="wf-batch-desktop-multi-wrap">
                 <div class="wf-menu-label">桌面壁纸</div>
-                <button id="wf-batch-desktop-multi" type="button" role="menuitem" onclick="wallAction('desktop')">选一张设为桌面壁纸…</button>
+                <button id="wf-batch-desktop-multi" type="button" role="menuitem" data-wf-command="wallAction" data-wf-arg="desktop">选一张设为桌面壁纸…</button>
               </div>
               <div class="wf-menu-label">回收</div>
               <button type="button" role="menuitem" data-wf-batch-view="trash">
@@ -769,13 +768,13 @@
           <span id="wall-badges"></span>
           <span id="wall-pos" class="wall-badge pos"></span>
           <span class="lib-spacer"></span>
-          <button id="wall-prev" class="btn ghost wall-quick" onclick="wallAct('prev')"
+          <button id="wall-prev" class="btn ghost wall-quick"
                   aria-label="上一张壁纸" title="切换到上一张">⏮️</button>
-          <button id="wall-next" class="btn ghost wall-quick" onclick="wallAct('next')"
+          <button id="wall-next" class="btn ghost wall-quick"
                   aria-label="下一张壁纸" title="切换到下一张">⏭️</button>
-          <button id="wall-refresh" class="btn ghost" onclick="wallRefresh()"
+          <button id="wall-refresh" class="btn ghost"
                   aria-label="刷新当前桌面壁纸状态" title="刷新当前桌面壁纸状态">↻</button>
-          <button id="wall-fold" class="btn ghost" onclick="wallFold()" title="查看详情">详情</button>
+          <button id="wall-fold" class="btn ghost" title="查看详情">详情</button>
         </div>
         <div id="wall-body" class="wall-body"></div>
       </div>
@@ -895,7 +894,7 @@
               <button class="btn ghost" data-k="wall_widget">🖼️ 桌面壁纸小控件</button>
               <button class="btn ghost" data-k="notify_on_wall_change">🔔 壁纸切换提示</button>
               <button class="btn ghost" data-k="exit_on_browser_close">🚪 关页面即退出</button>
-              <button class="btn ghost" onclick="openOnboarding(true)">🧭 使用引导</button>
+              <button class="btn ghost" id="open-onboarding">🧭 使用引导</button>
             </div>
             <div class="hint" style="margin-top:8px">当前状态：<span id="launcher-state">读取中…</span>（亮起 = 已开启）</div>
           </div>
@@ -905,11 +904,11 @@
             <div class="field-row" style="margin-top:10px">
               <input id="tunnel-pin" type="password" inputmode="numeric" autocomplete="new-password"
                      maxlength="12" spellcheck="false" placeholder="访问密码（4-12 位数字）">
-              <button id="tunnel-pin-save" class="btn ghost" onclick="saveTunnelPin()">保存密码</button>
+              <button id="tunnel-pin-save" class="btn ghost">保存密码</button>
             </div>
             <div class="btn-row" style="margin-top:10px">
-              <button id="tunnel-toggle" class="btn ghost" onclick="toggleTunnel()">📱 开启手机访问</button>
-              <button id="tunnel-copy" class="btn ghost" onclick="copyTunnelUrl()" disabled>📋 复制地址</button>
+              <button id="tunnel-toggle" class="btn ghost">📱 开启手机访问</button>
+              <button id="tunnel-copy" class="btn ghost" disabled>📋 复制地址</button>
             </div>
             <div class="hint" style="margin-top:8px">当前状态：<span id="tunnel-state">读取中…</span></div>
             <div class="hint"><span id="tunnel-url" style="word-break:break-all"></span></div>
@@ -924,7 +923,7 @@
             <h3>🖼️ 壁纸库</h3>
             <div class="hint">按「宽 ≥ 1920、高 ≥ 1080 且比例贴近 16:9」从图库挑选，原样复制进壁纸夹并登记。重复生成不会多占文件。</div>
             <div class="btn-row" style="margin-top:10px">
-              <button id="wall-lib-run" class="btn accent" onclick="runWallLib()">⬆ 从图库生成壁纸</button>
+              <button id="wall-lib-run" class="btn accent">⬆ 从图库生成壁纸</button>
             </div>
             <div id="wall-lib-task" class="hidden" style="margin-top:8px">
               <div id="wall-lib-progress"></div>
@@ -944,8 +943,8 @@
               <input id="ai-key" type="password" spellcheck="false" placeholder="API 密钥" autocomplete="off">
             </div>
             <div class="btn-row" style="margin-top:10px">
-              <button id="ai-test" class="btn ghost" onclick="testAiText()">🔌 测试连接</button>
-              <button id="ai-run" class="btn accent" onclick="runAiText()">⬆ 上传当前壁纸</button>
+              <button id="ai-test" class="btn ghost">🔌 测试连接</button>
+              <button id="ai-run" class="btn accent">⬆ 上传当前壁纸</button>
             </div>
             <div class="hint" style="margin-top:8px">当前状态：<span id="ai-state">读取中…</span></div>
             <div id="ai-progress"></div>
@@ -1013,8 +1012,8 @@
             <h3>📜 运行日志</h3>
             <div id="activity-stats" class="hint">正在读取…</div>
             <div class="btn-row" style="margin-top:10px">
-              <button class="btn accent" onclick="openActivityLog()">📜 查看最近日志</button>
-              <button class="btn ghost" onclick="openActivityLog(2000)">📜 查看 2000 行</button>
+              <button class="btn accent" id="activity-recent">📜 查看最近日志</button>
+              <button class="btn ghost" id="activity-long">📜 查看 2000 行</button>
             </div>
             <div class="hint" style="margin-top:8px">
               接口请求与界面操作逐条留痕，落盘 <code>logs\activity\</code>（滚动 8MB，保留 7 天）。
@@ -1025,15 +1024,15 @@
             <h3>📋 操作记录</h3>
             <div class="hint">记录图库/作者的新增、修改、删除（不记浏览），保留最近 3000 条。</div>
             <div class="btn-row" style="margin-top:8px">
-              <button class="btn ghost op-filter active" data-op="all" onclick="filterOps('all')">全部 <span id="op-cnt-all">0</span></button>
-              <button class="btn ghost op-filter" data-op="add" onclick="filterOps('add')">＋ 新增 <span id="op-cnt-add">0</span></button>
-              <button class="btn ghost op-filter" data-op="update" onclick="filterOps('update')">✎ 修改 <span id="op-cnt-update">0</span></button>
-              <button class="btn ghost op-filter" data-op="delete" onclick="filterOps('delete')">🗑️ 删除 <span id="op-cnt-delete">0</span></button>
+              <button class="btn ghost op-filter active" data-op="all" data-ops-action="filter">全部 <span id="op-cnt-all">0</span></button>
+              <button class="btn ghost op-filter" data-op="add" data-ops-action="filter">＋ 新增 <span id="op-cnt-add">0</span></button>
+              <button class="btn ghost op-filter" data-op="update" data-ops-action="filter">✎ 修改 <span id="op-cnt-update">0</span></button>
+              <button class="btn ghost op-filter" data-op="delete" data-ops-action="filter">🗑️ 删除 <span id="op-cnt-delete">0</span></button>
             </div>
             <div id="op-list" class="op-list"><div class="log-empty">打开本页即自动加载操作记录…</div></div>
             <div class="btn-row" style="margin-top:8px">
-              <button class="btn ghost" onclick="loadOperations()">🔄 刷新</button>
-              <button class="btn danger" onclick="clearOperations()">🗑️ 清空记录</button>
+              <button class="btn ghost" data-ops-action="load">🔄 刷新</button>
+              <button class="btn danger" data-ops-action="clear">🗑️ 清空记录</button>
             </div>
           </div>
         </div>
@@ -1050,9 +1049,9 @@
               <input id="path-img-input" type="text" readonly spellcheck="false"
                      placeholder="默认：数据目录下的 img\" title="目录只能通过右侧按钮选择">
               <button id="path-img-clear" class="input-clear" type="button" hidden
-                      title="清除设置，回到默认图片目录" onclick="clearPathDir('img')">✕</button>
+                      title="清除设置，回到默认图片目录" >✕</button>
             </div>
-            <button id="path-img-pick" class="btn accent" onclick="pickPathDir('img')">📁 选择…</button>
+            <button id="path-img-pick" class="btn accent">📁 选择…</button>
           </div>
           <div class="hint" style="margin-top:10px">数据目录<span style="opacity:.75"> · 数据库 · 日志 · 缩略图</span></div>
           <div class="field-row" style="margin:6px 0 0">
@@ -1060,9 +1059,9 @@
               <input id="path-data-input" type="text" readonly spellcheck="false"
                      placeholder="默认：程序目录下的 data\" title="目录只能通过右侧按钮选择">
               <button id="path-data-clear" class="input-clear" type="button" hidden
-                      title="清除设置，回到默认数据目录" onclick="clearPathDir('data')">✕</button>
+                      title="清除设置，回到默认数据目录" >✕</button>
             </div>
-            <button id="path-data-pick" class="btn accent" onclick="pickPathDir('data')">📁 选择…</button>
+            <button id="path-data-pick" class="btn accent">📁 选择…</button>
           </div>
           <div class="hint" style="margin-top:10px">临时目录<span style="opacity:.75"> · 浏览器临时文件，可随时清理</span></div>
           <div class="field-row" style="margin:6px 0 0">
@@ -1070,10 +1069,10 @@
               <input id="path-temp-input" type="text" readonly spellcheck="false"
                      placeholder="默认：数据目录下的 temp\" title="目录只能通过右侧按钮选择">
               <button id="path-temp-clear" class="input-clear" type="button" hidden
-                      title="清除设置，回到默认临时目录" onclick="clearPathDir('temp')">✕</button>
+                      title="清除设置，回到默认临时目录" >✕</button>
             </div>
-            <button id="path-temp-pick" class="btn accent" onclick="pickPathDir('temp')">📁 选择…</button>
-            <button id="path-temp-clean" class="btn ghost" onclick="cleanTempDir()" title="清空临时目录，释放占用">🧹 清理</button>
+            <button id="path-temp-pick" class="btn accent">📁 选择…</button>
+            <button id="path-temp-clean" class="btn ghost" title="清空临时目录，释放占用">🧹 清理</button>
           </div>
           <div id="path-temp-task" class="hidden">
             <div id="path-temp-progress"></div>
@@ -1085,9 +1084,9 @@
               <input id="wall-dir-input" type="text" readonly spellcheck="false"
                      placeholder="未设置（跟随当前壁纸所在文件夹）" title="目录只能通过右侧按钮选择">
               <button id="wall-dir-clear" class="input-clear" type="button" hidden
-                      title="清除设置，改为跟随当前壁纸所在文件夹" onclick="clearWallDir()">✕</button>
+                      title="清除设置，改为跟随当前壁纸所在文件夹" >✕</button>
             </div>
-            <button id="wall-dir-pick" class="btn accent" onclick="pickWallDir()">📁 选择…</button>
+            <button id="wall-dir-pick" class="btn accent">📁 选择…</button>
           </div>
           <div class="hint">当前生效：<span id="wall-dir-state">读取中…</span></div>
           <div class="hint" style="margin-top:8px">保存到 <code>config/user.json</code>；未设置的项跟随默认落点。</div>
@@ -1105,14 +1104,16 @@
             <h3>🩺 体检与审批</h3>
             <div id="settings-selfcheck" class="hint">正在读取上次体检结果…</div>
             <div class="btn-row" style="margin-top:10px">
-              <button id="set-selfcheck-btn" class="btn accent" onclick="startLibraryCheck()">🔍 检查全部</button>
-              <button class="btn ghost" onclick="openCheckReport()">📋 查看报告</button>
+              <button id="set-selfcheck-btn" class="btn accent" data-check-action="startLibraryCheck">🔍 检查全部</button>
+              <button class="btn ghost" data-check-action="openCheckReport">📋 查看报告</button>
             </div>
             <div class="hint">只读检查：磁盘与文件 / 损坏 / 待补资料 / 待整理目录。不改库、不联网、不动文件；修复动作在报告对应分组里启动。</div>
           </div>
           <div class="card mini">
             <h3>ℹ️ 版本与构建</h3>
             <div id="settings-version" class="hint">正在读取…</div>
+            <button id="runtime-check" type="button" class="btn ghost">检查运行状态</button>
+            <div id="runtime-status" class="hint" role="status"></div>
           </div>
         </div>
       </div>
@@ -1156,29 +1157,111 @@
 <div id="op-progress-host" class="op-progress-host"></div>
 
 <!-- ===== 全局弹窗 (图库/作者/统计共用, 必须放在 body 直属, 否则切 tab 后被隐藏的 section 藏住) ===== -->
-<div id="lib-modal" class="modal-mask" style="display:none"
-     onmousedown="window._libModalDownOnMask = (event.target === this)"
-     onclick="if(event.target===this && window._libModalDownOnMask)closeLibModal()">
+<div id="lib-modal" class="modal-mask" style="display:none">
   <div class="modal-box">
-    <div class="modal-head"><h3 id="lib-modal-title" aria-live="polite" aria-atomic="true"></h3><button class="btn ghost" onclick="closeLibModal()">✕</button></div>
+    <div class="modal-head"><h3 id="lib-modal-title" aria-live="polite" aria-atomic="true"></h3><button class="btn ghost" type="button" id="lib-modal-close">✕</button></div>
     <div id="lib-modal-body"></div>
   </div>
 </div>
 
 <!-- 来源管理独立弹窗 (不覆盖编辑弹窗, 从编辑弹窗打开时编辑表单保持原样) -->
-<div id="src-modal" class="modal-mask" style="display:none"
-     onmousedown="window._srcModalDownOnMask = (event.target === this)"
-     onclick="if(event.target===this && window._srcModalDownOnMask)closeSrcModal()">
+<div id="src-modal" class="modal-mask" style="display:none">
   <div class="modal-box modal-lg">
-    <div class="modal-head"><h3 id="src-modal-title"></h3><button class="btn ghost" onclick="closeSrcModal()">✕</button></div>
+    <div class="modal-head"><h3 id="src-modal-title"></h3><button class="btn ghost" type="button" id="src-modal-close">✕</button></div>
     <div id="src-modal-body"></div>
   </div>
 </div>
 
-<script src="/static/app.js?v=20261214c"></script>
-<script src="/static/wallpaper-admin.js?v=20261214c"></script>
-<script src="/static/management-drawer-state.js?v=20261214c"></script>
-<script src="/static/management-toolbar.js?v=20261214c"></script>
+<script src="/static/common/common-utils.js?v=20261215r"></script>
+<script src="/static/common/common-request.js?v=20261215r"></script>
+<script src="/static/common/common-dialogs.js?v=20261215r"></script>
+<script src="/static/common/common-progress.js?v=20261215r"></script>
+<script src="/static/common/common-events.js?v=20261215r"></script>
+<script src="/static/library/library-catalog.js?v=20261215r"></script>
+<script src="/static/library/library-view.js?v=20261215r"></script>
+<script src="/static/library/library-selection.js?v=20261215r"></script>
+<script src="/static/common/work-cards.js?v=20261215r"></script>
+<script src="/static/library/library-edit.js?v=20261215r"></script>
+<script src="/static/library/library-batch.js?v=20261215r"></script>
+<script src="/static/library/library-pages.js?v=20261215r"></script>
+<script src="/static/library/library-trash.js?v=20261215r"></script>
+<script src="/static/library/library-sync.js?v=20261215r"></script>
+<script src="/static/library/library-import.js?v=20261215r"></script>
+<script src="/static/library/library-normalize.js?v=20261215r"></script>
+<script src="/static/library/library-jpg.js?v=20261215r"></script>
+<script src="/static/library/library-missing.js?v=20261215r"></script>
+<script src="/static/library/library-tidy.js?v=20261215r"></script>
+<script src="/static/library/library-check.js?v=20261215r"></script>
+<script src="/static/library/library-sources.js?v=20261215r"></script>
+<script src="/static/library/library-claims.js?v=20261215r"></script>
+<script src="/static/library/library-repair.js?v=20261215r"></script>
+<script src="/static/library/backup-center.js?v=20261215r"></script>
+<script src="/static/system/operation-log.js?v=20261215r"></script>
+<script src="/static/system/refresh-jobs.js?v=20261215r"></script>
+<script src="/static/system/smart-refresh.js?v=20261215r"></script>
+<script src="/static/authors/author-follow.js?v=20261215r"></script>
+<script src="/static/authors/author-reconcile.js?v=20261215r"></script>
+<script src="/static/authors/author-detail.js?v=20261215r"></script>
+<script src="/static/authors/author-management.js?v=20261215r"></script>
+<script src="/static/authors/author-works.js?v=20261215r"></script>
+<script src="/static/search/search-thumbs.js?v=20261215r"></script>
+<script src="/static/search/search-feed.js?v=20261215r"></script>
+<script src="/static/search/search-results.js?v=20261215r"></script>
+<script src="/static/search/online-search.js?v=20261215r"></script>
+<script src="/static/download/download-status.js?v=20261215r"></script>
+<script src="/static/download/download-progress.js?v=20261215r"></script>
+<script src="/static/download/download-tasks.js?v=20261215r"></script>
+<script src="/static/download/shopping-cart.js?v=20261215r"></script>
+<script src="/static/search/reverse-tasks.js?v=20261215r"></script>
+<script src="/static/search/reverse-upload.js?v=20261215r"></script>
+<script src="/static/search/reverse-adopt.js?v=20261215r"></script>
+<script src="/static/search/reverse-search.js?v=20261215r"></script>
+<script src="/static/library/source-sites.js?v=20261215r"></script>
+<script src="/static/library/tag-apply.js?v=20261215r"></script>
+<script src="/static/library/tag-manager.js?v=20261215r"></script>
+<script src="/static/settings/pixiv-account.js?v=20261215r"></script>
+<script src="/static/settings/login-auth.js?v=20261215r"></script>
+<script src="/static/settings/thumb-cache.js?v=20261215r"></script>
+<script src="/static/settings/system-settings.js?v=20261215r"></script>
+<script src="/static/settings/remote-access.js?v=20261215r"></script>
+<script src="/static/settings/storage-paths.js?v=20261215r"></script>
+<script src="/static/settings/temp-cleanup.js?v=20261215r"></script>
+<script src="/static/settings/ai-settings.js?v=20261215r"></script>
+<script src="/static/settings/onboarding.js?v=20261215r"></script>
+<script src="/static/system/activity-log.js?v=20261215r"></script>
+<script src="/static/system/offline-cache.js?v=20261215r"></script>
+<script src="/static/system/runtime-diagnostics.js?v=20261215r"></script>
+<script src="/static/system/app-events.js?v=20261215r"></script>
+<script src="/static/system/app-lifecycle.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-desktop.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-crop.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-manager.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-scan.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-duplicates.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-library.js?v=20261215r"></script>
+<script src="/static/library/library-similar.js?v=20261215r"></script>
+<script src="/static/library/statistics.js?v=20261215r"></script>
+<script src="/static/viewer/lightbox-zoom.js?v=20261215r"></script>
+<script src="/static/viewer/lightbox-local.js?v=20261215r"></script>
+<script src="/static/viewer/lightbox-remote.js?v=20261215r"></script>
+<script src="/static/common/card-density.js?v=20261215r"></script>
+<script src="/static/common/media-safety.js?v=20261215r"></script>
+<script src="/static/common/image-utils.js?v=20261215r"></script>
+<script src="/static/system/app-navigation.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-filters.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-toolbar.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-catalog.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-selection.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-targets.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-batch.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-dialogs.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-groups.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-actions.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-trash.js?v=20261215r"></script>
+<script src="/static/wallpaper/wallpaper-admin.js?v=20261215r"></script>
+<script src="/static/common/management-drawer-state.js?v=20261215r"></script>
+<script src="/static/common/management-toolbar.js?v=20261215r"></script>
+<script src="/static/app.js?v=20261215r"></script>
 </body>
 </html>
 

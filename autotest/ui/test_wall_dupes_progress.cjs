@@ -1,6 +1,6 @@
 'use strict';
 
-// 壁纸副本扫描: 共用入口后台任务接法的业务适配与结果渲染。
+// 壁纸副本扫描: 读取 web/static/wallpaper/wallpaper-duplicates.js，共用入口后台任务接法的业务适配与结果渲染。
 // 共用引擎(轮询/超时/迟到隔离/接回)由 test_operation_progress_entry.cjs 覆盖;
 // 这里验打开读取、扫描 task 配置、流动切计数、结果/空目录/失败、关闭 detach、重开接回。
 
@@ -8,14 +8,14 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
+const DUPES_JS = path.resolve(__dirname, '../../web/static/wallpaper/wallpaper-duplicates.js');
+const dupesSrc = fs.readFileSync(DUPES_JS, 'utf8');
 const START = '// ============ 🧹 壁纸副本清理 (「省空间」) —— 2026-09-24 ============';
-const END = 'window.wallRefresh = wallRefresh;';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少壁纸副本清理代码块');
-const blockSrc = src.slice(a, b);
+const a = dupesSrc.indexOf(START);
+if (a < 0) throw new Error('缺少壁纸副本清理代码块');
+const end = dupesSrc.indexOf('let bound = false;', a);
+if (end < 0) throw new Error('未找到绑定入口');
+const blockSrc = dupesSrc.slice(a, end);
 
 function harnessBody() {
   function makeEl(id) {
@@ -88,6 +88,7 @@ function harnessBody() {
   let runCalls = [];
   function runWithProgress(o) { runCalls.push(o); return { key: o.key }; }
   const _opRuns = new Map();   // 共用入口的运行实例表 (本用例不预置运行中实例)
+  const getOpState = key => _opRuns.get(key) || null;
   let resumes = [], repaints = [], detaches = [];
   function resumeOp(key, o) { resumes.push({ key, o }); return { key }; }
   function repaintOp(key) { repaints.push(key); return true; }
@@ -207,12 +208,13 @@ function harnessBody() {
   test('完成结果: 命中/可释放/未完成/行勾选', async () => {
     reset();
     await openIdle();
-    wallDupesPaint(doneTask({
+    wallDupesLast = doneTask({
       scanned: 3, count: 1, bytes: 1234, failed: 1,
       errors: ['坏文件.png: 无法读取文件指纹'],
       items: [{ name: 'dup.png', size: 1234, artwork_id: '11',
                 author_name: 'A', title: 'T', current: 1 }],
-    }));
+    });
+    wallDupesPaint(wallDupesLast);
     assert.ok(taskHidden());
     const h = headText();
     for (const kw of ['已扫描 3 张', '发现 1 张副本', '可释放 1.2 KB',
@@ -221,7 +223,15 @@ function harnessBody() {
     }
     assert.ok(listHtml().includes('dup.png'), listHtml());
     wallDupesPick(true, 'dup.png');
-    assert.ok(listHtml().includes('checked'));
+    assert.match(listHtml(), /disabled title="当前桌面壁纸不可选"/);
+    assert.strictEqual(wallDupesSel.size, 0);
+    wallDupesLast.result.items[0].current = 0;
+    wallDupesPaint(wallDupesLast);
+    wallDupesPick(true, 'dup.png');
+    wallDupesPaint(wallDupesLast);
+    assert.match(listHtml(), / checked data-dupes-name="dup\.png"/);
+    assert.strictEqual(wallDupesSel.size, 1);
+    wallDupesPick(true, 'missing.png');
     assert.strictEqual(wallDupesSel.size, 1);
   });
 

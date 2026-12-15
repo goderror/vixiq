@@ -9,14 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-const START = '// 📥 手动入库:';
-const END = '// 🗑️ 丢弃:';
-const a = src.indexOf(START);
-const b = src.indexOf(END, a);
-if (a < 0 || b < 0) throw new Error('缺少选中入库代码块');
-const blockSrc = src.slice(a, b);
+const src = fs.readFileSync(path.resolve(__dirname, '../../web/static/search/reverse-adopt.js'), 'utf8');
 
 function harnessBody() {
   function el(id) {
@@ -70,6 +63,7 @@ function harnessBody() {
   function repaintOp(key) { repaints.push(key); return true; }
   function resumeOp(key, o) { resumes.push({ key, o }); return { key }; }
   const _opRuns = new Map();
+  const getOpState = key => _opRuns.get(key) || null;
   function opSessionGet(key) { return sessionIds[key] || ''; }
   const sessionIds = {};
   let drops = [];
@@ -114,7 +108,7 @@ function harnessBody() {
     reset();
     confirmResult = false;
     picks = [{ dataset: { rel: 'a.png' }, checked: true }];
-    await window.revAdopt(null);
+    await revAdopt(null);
     assert.strictEqual(runCalls.length, 0);
     assert.strictEqual(apiCalls.length, 0);
   });
@@ -124,7 +118,7 @@ function harnessBody() {
     const files = [];
     for (let i = 0; i < 600; i += 1) files.push(`f${i}.png`);
     picks = files.map(rel => ({ dataset: { rel }, checked: true }));
-    await window.revAdopt(null);
+    await revAdopt(null);
     assert.ok(confirmText.includes('600 张'), confirmText);
     assert.ok(confirmText.includes('前 500 张'), confirmText);
     assert.ok(confirmText.includes('另有 100 张'), confirmText);
@@ -196,7 +190,7 @@ function harnessBody() {
                                 skipped: [], failed: [], convert_failed: [],
                                 over_limit: 0, removed_rels: ['x.png'],
                                 kept_rels: [], source_kept: 0 });
-    await window.revAdopt(['x.png']);
+    await revAdopt(['x.png']);
     assert.strictEqual(runCalls.length, 0);
     assert.ok(apiCalls.some(c => c.url === '/api/reverse/adopt'), apiCalls);
     assert.deepStrictEqual(drops[0], ['x.png']);
@@ -223,5 +217,5 @@ function harnessBody() {
 }
 
 const generated = '(' + harnessBody.toString()
-  .replace('/*__ADOPT_SLICE__*/', () => blockSrc) + ')();\n';
+  .replace('/*__ADOPT_SLICE__*/', () => src + '\nconst { revAdopt, revAdoptResultHtml, revAdoptTaskOptions, revAdoptRepaint } = window.VixiqReverseAdopt.create({ $, api, esc, opFetchJson: api, revDropFromRun, toast, loadReverseStatus, loadLibrary, loadStats, loadLibFacets, loadTrashBadge, runWithProgress, repaintOp, getOpState, opSessionGet, resumeOp, revSelectedRels });\n') + ')();\n';
 new Function('assert', generated)(assert);

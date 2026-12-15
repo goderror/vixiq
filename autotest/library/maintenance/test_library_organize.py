@@ -264,6 +264,24 @@ class AdoptAuthorForFolderTest(unittest.TestCase):
             "990001": "123456", "990002": None, "990003": None,
         })
 
+    def test_library_root_is_not_an_author_folder(self):
+        root = Path(self.enterContext(_SmokeTempDir())) / "Gallery_98765"
+        child = root / "分类" / "Bob_24680"
+        child.mkdir(parents=True)
+        (root / "a.png").write_bytes(b"a")
+        (child / "b.png").write_bytes(b"b")
+        self.add_page("999210", "a.png")
+        self.add_page("999211", "分类/Bob_24680/b.png")
+        n = library_organize.adopt_authors_from_folders(self.db, root)
+        self.assertEqual(n, 1)
+        result = self.authors()
+        self.assertIsNone(result["999210"])
+        self.assertEqual(result["999211"], "24680")
+        row = self.db.conn.execute(
+            "SELECT 1 FROM authors WHERE author_id = ?", ("98765",)).fetchone()
+        self.assertIsNone(row)
+        self.assertEqual(library_organize.adopt_authors_from_folders(self.db, root), 0)
+
     def test_local_numeric_suffix_is_not_a_pixiv_author(self):
         root = Path(self.enterContext(_SmokeTempDir()))
         alice_dir = root / "Alice_local_12345"

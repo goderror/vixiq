@@ -1,6 +1,6 @@
 'use strict';
 
-// 单张 PNG 转 JPG 进度: 直接运行 app.js 内的真实预览/确认函数。
+// 单张 PNG 转 JPG 进度: 运行 library-jpg.js 内的真实预览/确认函数。
 // 覆盖: 质量预览流动条 → 结果收起; 确认转换分段充能 (编码 → 校验并更新登记);
 //       成功收尾关闭, 失败保留弹窗并标红当前段。
 
@@ -8,25 +8,15 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const APP_JS = path.resolve(__dirname, '../../web/static/app.js');
-const src = fs.readFileSync(APP_JS, 'utf8');
-
-function slice(start, end) {
-  const a = src.indexOf(start);
-  if (a < 0) throw new Error('缺少起始标记: ' + start);
-  const b = src.indexOf(end, a);
-  if (b < 0) throw new Error('缺少结束标记: ' + end);
-  return src.slice(a, b);
-}
-
-const jpgSrc = slice('function fmtConversion(rec) {', 'window.openLightbox = function');
+const jpgSrc = fs.readFileSync(path.resolve(__dirname, '../../web/static/library/library-jpg.js'), 'utf8');
 
 function harnessBody() {
   let progressCalls = [];
   function opProgressHtml(wid) { return `<div id="${wid}"></div>`; }
   function opProgressPaint(wid, o) { progressCalls.push({ wid, o: Object.assign({}, o) }); }
 
-  const $ = () => null;
+  const mockConfirmBtn = { disabled: true, classList: { add() {}, remove() {} } };
+  const $ = (sel) => (sel === '#jpg-confirm-btn' ? mockConfirmBtn : null);
   const document = { getElementById: () => null };
   const window = {};
   function esc(s) { return String(s == null ? '' : s); }
@@ -50,13 +40,15 @@ function harnessBody() {
     return apiHandler(url, opts || {});
   }
 
-  const libSelected = new Set();
+  const librarySelection = new Set();
   let libraryLoads = 0;
   function loadLibrary() { libraryLoads += 1; }
   function loadStats() {}
   function loadLibFacets() {}
 
   /*__JPG_SLICE__*/
+
+  Object.assign(window, window.VixiqLibraryJpg.create({ $, api, esc, fmtSize, opProgressPaint, opProgressHtml, openLibModal, closeLibModal, toast, librarySelection, loadLibrary, loadStats, loadLibFacets, state: window }));
 
   const flush = () => new Promise(r => setTimeout(r, 0));
   function lastPaint(wid) {
@@ -151,6 +143,39 @@ function harnessBody() {
     assert.ok(!toastLog.some(t => t.type === 'ok'), '失败不得提示成功');
     assert.ok(toastLog.some(t => t.type === 'err' && t.msg.includes('模拟编码失败')));
     assert.strictEqual(closeCount, 0, '失败时弹窗应保留');
+  });
+
+  // 4. 新窗口先开预览, 旧转换成功不关闭新窗口且新图预览 id 不变
+  test('旧转换成功不关闭新窗口且新图预览保持', async () => {
+    reset();
+    let resolvePreview;
+    let resolveApply;
+    let previewCount = 0;
+    apiHandler = (url, opts) => {
+      if (url.includes('/preview')) {
+        previewCount += 1;
+        if (previewCount === 1) return new Promise(r => { resolvePreview = r; });
+        return Promise.resolve({ status: 'ok', quality: 85, preview_id: 'pnew',
+          current_size: 100, jpg_size: 80, saved_bytes: 20,
+          saved_pct: 20, width: 8, height: 8, has_alpha: false });
+      }
+      return new Promise(r => { resolveApply = r; });
+    };
+    window.openJpgConvert('2', 0, '测试');
+    resolvePreview({ status: 'ok', quality: 85, preview_id: 'p2',
+                     current_size: 100, jpg_size: 80, saved_bytes: 20,
+                     saved_pct: 20, width: 8, height: 8, has_alpha: false });
+    await flush(); await flush();
+    const p = window.applyJpgConvert();
+    window.openJpgConvert('3', 0, '新图');
+    await flush(); await flush();
+    assert.strictEqual(window._jpgConvert.previewId, 'pnew', '新窗口应显示新图预览');
+    resolveApply({ status: 'ok', current_size: 100, new_size: 80,
+                   saved_bytes: 20, retry_recycle: false });
+    await p; await flush();
+    assert.ok(window._jpgConvert && window._jpgConvert.previewId === 'pnew', '新窗口已加载的新图预览 id 不变');
+    assert.strictEqual(closeCount, 0, '旧转换成功不应关闭新窗口');
+    assert.ok(libraryLoads >= 1, '数据仍刷新');
   });
 
   (async () => {

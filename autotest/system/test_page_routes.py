@@ -24,12 +24,13 @@ class TestPageRoutes(unittest.TestCase):
         self.client = make_client(self.root)
 
     def test_homepage_and_version_follow_asset_changes(self):
-        names = ("app.js", "style.css", "wallpaper-admin.js")
+        names = ("app.js", "style.css", "wallpaper/wallpaper-admin.js")
         index = self.root / "index.html"
         html = "首页 " + " ".join(f"/static/{name}?v=build.1" for name in names)
         index.write_text(html, encoding="utf-8")
         for name, stamp in zip(names, (1700000000, 1700000002, 1700000004)):
             path = self.root / name
+            path.parent.mkdir(exist_ok=True)
             path.touch()
             os.utime(path, (stamp, stamp))
 
@@ -42,9 +43,15 @@ class TestPageRoutes(unittest.TestCase):
             self.assertEqual(self.client.get("/api/version").get_json()["frontend"], version)
 
         check("build.1-1700000000-1700000002-1700000004")
+        asset_path = "/static/wallpaper/wallpaper-admin.js?v=build.1"
+        with self.client.get(asset_path) as asset:
+            self.assertEqual(asset.status_code, 200)
+            self.assertIn(asset.mimetype, ("text/javascript", "application/javascript"))
         os.utime(self.root / "style.css", (1700000020, 1700000020))
         check("build.1-1700000000-1700000020-1700000004")
-        (self.root / "wallpaper-admin.js").unlink()
+        (self.root / "wallpaper" / "wallpaper-admin.js").unlink()
+        with self.client.get(asset_path) as asset:
+            self.assertEqual(asset.status_code, 404)
         check("build.1-1700000000-1700000020-0")
         self.assertEqual(index.read_text(encoding="utf-8"), html)
 
