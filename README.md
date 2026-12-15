@@ -4,15 +4,15 @@
 
 <p align="center">
   <strong>Windows 上的 Pixiv 下载器与本地插画图库</strong><br>
-  按画师和标签收藏插画，用一张图找回原作，再挑一幅换上桌面。
+  用一张图找回原作，把喜欢的插画设为壁纸。
 </p>
 
 <p align="center">
-  <a href="https://github.com/goderror/vixiq/releases/latest"><strong>下载 Windows 版（64 位）</strong></a>
-  · <a href="#快速开始">快速开始</a>
+  <a href="https://github.com/goderror/vixiq/releases/latest"><strong>下载 Windows 版（64 位）</strong></a><br>
+  <a href="#快速开始">快速开始</a>
   · <a href="#界面截图">界面预览</a>
   · <a href="#隐私与安全">隐私与安全</a>
-  · <a href="LICENSE">MIT 许可</a>
+  · <a href="LICENSE">MIT</a>
 </p>
 
 [![Vixiq 的本地图库，紧凑卡片显示作品和画师](docs/screenshots/library.jpg)](docs/screenshots/library.jpg)
