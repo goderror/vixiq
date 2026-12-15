@@ -1,31 +1,39 @@
-# Vixiq
+<h1 align="center">
+  <img src="docs/vixiq.svg" alt="Vixiq" width="100%">
+</h1>
 
-**面向 Windows 的 Pixiv 下载、本地图库与壁纸管理工具。** 可以搜索作品并排队下载，也能整理已有图库、管理桌面壁纸，界面在浏览器中打开。
+<p align="center">
+  <strong>Windows 上的 Pixiv 下载器与本地插画图库</strong><br>
+  按画师和标签收藏插画，用一张图找回原作，再挑一幅换上桌面。
+</p>
 
-![平台](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
-![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)
-![License](https://img.shields.io/github/license/goderror/vixiq)
-![Release](https://img.shields.io/github/v/release/goderror/vixiq)
+<p align="center">
+  <a href="https://github.com/goderror/vixiq/releases/latest"><strong>下载 Windows 版（64 位）</strong></a>
+  · <a href="#快速开始">快速开始</a>
+  · <a href="#界面截图">界面预览</a>
+  · <a href="#隐私与安全">隐私与安全</a>
+  · <a href="LICENSE">MIT 许可</a>
+</p>
 
-![图库管理：紧凑筛选、作品与图片统计](docs/screenshots/library.jpg)
-
-> 截图取自示例图库，功能介绍以当前源码为准。
-
-数据默认保存在本地，图片这类会持续变大的数据可以指定到非系统盘。也可以打包成免安装的 exe，双击即用。
+[![Vixiq 的本地图库，紧凑卡片显示作品和画师](docs/screenshots/library.jpg)](docs/screenshots/library.jpg)
 
 ## 主要用途
 
-- **查询、下载与找回来源**：按作品 ID、作者或关键字查询，加入下载队列后可停止与重试；用作品 ID 或 SauceNAO 反查来源，本地也支持以图搜图。
-- **整理与维护本地图库**：把已有图片收进图库，用标签、筛选、批量编辑与拆分合并整理，并借助体检、备份与回收站维护。
-- **桌面壁纸与窄屏浏览**：贴边壁纸小控件、壁纸夹轮播、按图库尺寸生成壁纸与托盘常驻；手机访问提供自适应布局。
+- **只记得画面，忘了画师？** 用一张图在本地找相似作品。需要追溯出处时，也可以把选中的图片提交给 SauceNAO 搜源。
+- **按画师收藏作品。** 在 Pixiv 搜索画师或作品，选好要保存的图片再批量下载。多页作品可以选页，动图支持合成。
+- **整理散落在硬盘里的插画。** 导入已有图片，按画师、标签和来源筛选。图库体检能帮忙找出缺页和损坏的图片。
+- **让收藏出现在桌面上。** 从图库挑选原图，预览裁剪效果，也可以让壁纸夹里的图片自动轮播。
 
 ## 快速开始
 
-**方式一：下载打包版（推荐）**
+**下载即用 · Windows 10 / 11**
 
-到 [Releases](https://github.com/goderror/vixiq/releases) 下载 Windows 压缩包，解压后双击 `vixiq.exe`，浏览器会自动打开 `http://127.0.0.1:7790/`（7790 为默认端口）。
+1. 打开 [最新发布页](https://github.com/goderror/vixiq/releases/latest)，在 **Assets** 中下载文件名以 `-win64.zip` 结尾的压缩包。
+2. 完整解压，双击 `vixiq.exe`。浏览器会自动打开本机页面，默认地址为 `http://127.0.0.1:7790/`。
+3. 浏览本地图库无需登录。使用 Pixiv 查询和下载前，先到「设置 → 账户」登录 Pixiv。
 
-**方式二：从源码运行**
+<details>
+<summary>从源码运行（Python 3.11 及以上）</summary>
 
 需要 Windows 10/11、Python 3.11 及以上、Microsoft Edge。
 
@@ -35,7 +43,9 @@ python -B -m venv .venv
 .venv\Scripts\python.exe main.py
 ```
 
-首次使用 Pixiv 查询与下载前，请先到「设置 → 账户」登录 Pixiv —— 这部分联网功能依赖登录态。本地图库无需登录即可浏览。
+</details>
+
+> 截图使用示例数据，图库和壁纸页的插画由 AI 生成。下文按当前源码介绍，打包版功能请参阅 [更新记录](CHANGELOG.md)。
 
 ---
 
@@ -80,17 +90,16 @@ python -B -m venv .venv
 
 ### 界面截图
 
-#### 标签管理
+**壁纸管理** · 按画师和标签找图，查看壁纸对应的原作，挑选下一张桌面背景。
 
-![标签管理](docs/screenshots/tags.jpg)
+[![壁纸管理中的分组、收藏和原作信息](docs/screenshots/wallpapers.jpg)](docs/screenshots/wallpapers.jpg)
 
-#### 壁纸管理
+| 标签管理 | 恢复前差异预览 |
+| :---: | :---: |
+| [![把标签分到不同类别](docs/screenshots/tags.jpg)](docs/screenshots/tags.jpg) | [![恢复前对比备份和当前图库](docs/screenshots/restore-preview.jpg)](docs/screenshots/restore-preview.jpg) |
+| 给标签分类，按主题浏览收藏 | 先看哪些记录会变化，再决定是否恢复 |
 
-![壁纸管理](docs/screenshots/wallpapers.jpg)
-
-#### 恢复前差异预览
-
-![恢复前差异预览](docs/screenshots/restore-preview.jpg)
+点击截图可查看大图。
 
 ---
 

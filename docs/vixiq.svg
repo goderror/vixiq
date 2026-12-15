@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="title desc">
+  <title id="title">Vixiq</title>
+  <desc id="desc">星光从画匣中升起，远处的晚霞和群山映在湖中。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".22">
+      <stop stop-color="#120f30"/><stop offset=".48" stop-color="#352056"/><stop offset="1" stop-color="#524598"/>
+    </linearGradient>
+    <radialGradient id="dusk" cx=".77" cy=".76" r=".51" gradientTransform="translate(0 -1.14) scale(1 2.5)">
+      <stop stop-color="#ffd499"/><stop offset=".22" stop-color="#ff948f"/><stop offset=".53" stop-color="#c965a2" stop-opacity=".82"/><stop offset="1" stop-color="#8746bf" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#df839f"/><stop offset="1" stop-color="#54479b"/>
+    </linearGradient>
+    <linearGradient id="neon" x2=".96" y2=".7">
+      <stop stop-color="#f7c2ff"/><stop offset=".34" stop-color="#b477ff"/><stop offset=".7" stop-color="#6480ff"/><stop offset="1" stop-color="#ff5a95"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#ffe5aa" stop-opacity=".7"/><stop offset="1" stop-color="#ffd3a4" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame"><rect width="1200" height="260" rx="24"/></clipPath>
+    <path id="spark" d="M0-10Q1-1 9 0Q1 1 0 10Q-1 1-9 0Q-1-1 0-10"/>
+    <path id="pine" d="M0 0l-3 9h1.5l-4 8h2l-5 10h7v5h3v-5h7l-5-10h2l-4-8H3Z"/>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0H1200V260H0Z"/>
+    <path fill="url(#dusk)" d="M0 0H1200V260H0Z"/>
+    <g fill="#f9dbff">
+      <use href="#spark" transform="translate(536 66) scale(.66)"/>
+      <use href="#spark" transform="translate(726 47) scale(.52)"/>
+      <use href="#spark" transform="translate(1104 34) scale(.7)"/>
+      <use href="#spark" transform="translate(55 176) scale(.5)"/>
+      <use href="#spark" transform="translate(386 42) scale(.42)"/>
+      <circle cx="83" cy="48" r="1.5"/><circle cx="309" cy="60" r="1"/><circle cx="476" cy="28" r="2"/>
+      <circle cx="633" cy="44" r="1.5"/><circle cx="593" cy="117" r="1"/><circle cx="803" cy="32" r="1.6"/>
+      <circle cx="690" cy="91" r="2"/><circle cx="990" cy="43" r="1.4"/><circle cx="1056" cy="65" r="1.8"/>
+      <circle cx="97" cy="215" r="1.1"/><circle cx="348" cy="211" r="1.5"/><circle cx="518" cy="163" r="1.6"/>
+      <path opacity=".7" d="M554 104L664 62 558 105Z M764 87l61-24-57 25Z"/>
+    </g>
+    <circle cx="920" cy="114" r="110" fill="url(#halo)"/>
+    <circle cx="920" cy="114" r="41" fill="#ffefc7"/>
+    <path fill="#ffe4c9" opacity=".48" d="M735 122l124-5 41 5zM937 100l79-4 46 4zM880 139l127-5 31 5z"/>
+    <path fill="#ae618e" d="M490 225L695 132 745 158 810 117 842 146 863 142 928 173 974 144 993 149 1077 91 1200 185V260H490Z"/>
+    <path fill="#795695" d="M470 208L648 120 698 147 727 141 772 170 810 162 882 187 941 188 1021 154 1053 155 1142 84 1200 99V260H470Z"/>
+    <path fill="#4d407e" d="M506 201L643 152 698 170 723 165 803 193 981 193 1054 169 1088 168 1200 118V260H506Z"/>
+    <path fill="url(#lake)" d="M692 192H1156V260H692Z"/>
+    <path fill="#ffd4b0" opacity=".85" d="M876 195h89l-23 2h-46zM884 201h64l-9 2h-45zM896 208h47l-20 2h-18zM875 217h57l-23 2zM925 224h37l-19 2zM886 237h63l-47 2z"/>
+    <path fill="#362968" d="M329 260L544 161 571 164 613 143 696 177 722 177 799 199 854 205 737 211 841 229V260Z"/>
+    <path fill="#282252" d="M1200 100L1156 134 1138 136 1105 161 1060 173 1026 192 985 202 1114 201 1031 221 961 239 1200 260Z"/>
+    <g fill="#1b163d">
+      <use href="#pine" transform="translate(632 154) scale(1.7)"/>
+      <use href="#pine" transform="translate(659 170) scale(1.4)"/>
+      <use href="#pine" transform="translate(674 181) scale(.95)"/>
+      <use href="#pine" transform="translate(736 201) scale(.78)"/>
+      <use href="#pine" transform="translate(1143 111) scale(2)"/>
+      <use href="#pine" transform="translate(1178 78) scale(2.9)"/>
+      <use href="#pine" transform="translate(1116 156) scale(1.35)"/>
+      <use href="#pine" transform="translate(1084 182) scale(1.5)"/>
+      <path d="M0 257Q104 228 233 239T456 213L578 176 653 199 740 219 844 235 911 260H0ZM962 260L1070 218 1122 185 1200 142V260Z"/>
+    </g>
+    <g fill="none" stroke="url(#neon)" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="90" y="139" width="110" height="52" rx="7"/>
+      <path d="M88 124l21-18 91-9-20 18Z M89 124v7l92-8 19-18"/>
+    </g>
+    <g fill="#fff">
+      <use href="#spark" transform="translate(142 62) scale(2.5)"/>
+      <use href="#spark" transform="translate(101 87) scale(1.2)" fill="#bf8aff"/>
+      <use href="#spark" transform="translate(190 70) scale(.92)" fill="#ff7cb4"/>
+      <circle cx="121" cy="53" r="2.5" fill="#ae81ff"/><circle cx="172" cy="42" r="2" fill="#ffbeb7"/>
+    </g>
+    <g fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M242 84l32 83 32-83 M333 111v56 M361 111l43 56m0-56-43 56 M433 111v56"/>
+      <path d="M510 112v82m0-55a26 29 0 1 1-52 0 26 29 0 1 1 52 0Z"/>
+    </g>
+    <g fill="#fff"><circle cx="333" cy="85" r="9"/><circle cx="433" cy="85" r="9"/></g>
+  </g>
+</svg>
